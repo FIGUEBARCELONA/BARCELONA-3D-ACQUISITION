@@ -150,7 +150,7 @@ function main() {
       result.max_triangle_area2_m2 = maxTriangleArea2;
       result.position_sha256 = sha256File(posPath);
       result.normal_sha256 = sha256File(normPath);
-      result.items_count = activeItems.length;
+      result.items_count = items.length;
       result.min_normal_length = minNormalLength;
       result.max_normal_length = maxNormalLength;
       result.local_bounds = { min: localMin, max: localMax };
@@ -159,7 +159,6 @@ function main() {
       result.float32_error_bound_m = meta.geospatial.float32_error_bound_m;
       result.source_mesh_entities = meta.source_mesh.mesh_entity_count;
       result.source_faces = meta.source_mesh.source_face_count;
-      result.source_mesh_entities = meta.source_mesh.mesh_entity_count;
       result.zero_area_source_faces_omitted = meta.exported_geometry.degenerate_faces;
       result.zero_area_face_diagnostics = zeroAreaDetails;
       result.nonplanar_faces = meta.exported_geometry.nonplanar_faces;
@@ -206,6 +205,8 @@ function main() {
     path.join(REPORT_DIR, "F21_THREEJS_GEOMETRY_REPORT.sha256"),
     crypto.createHash("sha256").update(fs.readFileSync(REPORT_PATH)).digest("hex") + "  F21_THREEJS_GEOMETRY_REPORT.json\n"
   );
+  console.log("BUILDING_VALIDATION_RESULTS:");
+  console.log(JSON.stringify(validation.buildings, null, 2));
   console.log(JSON.stringify(report.summary, null, 2));
   console.log("STATUS:", report.status);
   if (report.status !== "COMPLETE") process.exit(2);
