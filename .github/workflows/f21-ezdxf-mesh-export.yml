@@ -7,6 +7,7 @@ on:
       - ".github/workflows/f21-ezdxf-mesh-export.yml"
       - "scripts/f21_ezdxf_mesh_export.py"
       - "scripts/f21_threejs_mesh_buffer_validate.cjs"
+      - "runtime/f21-pilot/**"
 permissions:
   contents: read
   actions: read
@@ -58,4 +59,57 @@ jobs:
             reports/F21_THREEJS_GEOMETRY/
           if-no-files-found: warn
           retention-days: 7
+          compression-level: 0
+
+  viewer:
+    needs: export
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: work/f21-pilot-source-recovery-20261211
+
+      - name: Download validated F21 geometry artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ThreeJS-geometry-final-20261211
+          path: runtime/f21-pilot/public
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: runtime/f21-pilot/package.json
+
+      - name: Install pinned viewer dependencies
+        working-directory: runtime/f21-pilot
+        run: npm install --no-audit --no-fund
+
+      - name: Include local runtime instructions
+        working-directory: runtime/f21-pilot
+        run: cp README.md public/README.md
+
+      - name: Build self-contained viewer
+        working-directory: runtime/f21-pilot
+        run: npm run build
+
+      - name: Verify runtime bundle and original geometry payload
+        working-directory: runtime/f21-pilot
+        shell: bash
+        run: |
+          test -s dist/index.html
+          test -s dist/data/F21_THREEJS_GEOMETRY/building_3d_01/positions.f32
+          test -s dist/data/F21_THREEJS_GEOMETRY/building_3d_01/mesh_items.json
+          test -s dist/reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json
+          node -e "const fs=require('fs');const p='dist/reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json';const r=JSON.parse(fs.readFileSync(p,'utf8'));if(r.status!=='COMPLETE'||r.summary.building_packages_threejs_mesh_ready!==4)process.exit(1);console.log(JSON.stringify(r.summary,null,2));"
+
+      - name: Upload executable F21 pilot viewer
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ThreeJS-PILOT-RUNTIME
+          path: runtime/f21-pilot/dist/
+          if-no-files-found: error
+          retention-days: 30
           compression-level: 0
