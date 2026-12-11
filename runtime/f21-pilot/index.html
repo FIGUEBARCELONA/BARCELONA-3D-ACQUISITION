@@ -4,8 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#111820" />
-    <meta name="description" content="Barcelona 3D — F21 municipal geometry, LiDAR terrain and ICGC orthophoto pilot, Three.js 0.182.0." />
-    <title>Barcelona 3D — F21 Pilot</title>
+    <meta name="description" content="Barcelona 3D — F21 full-extent municipal geometry, twelve-cell LiDAR terrain and ICGC orthophoto, Three.js 0.182.0." />
+    <title>Barcelona 3D — F21 Full Scene</title>
   </head>
   <body>
     <div id="app">
@@ -14,7 +14,7 @@
           <span class="brand-mark">B3D</span>
           <div>
             <div class="brand-title">BARCELONA 3D</div>
-            <div class="brand-subtitle">F21 · PILOT DE GEOMETRIA ESTRUCTURAL</div>
+            <div class="brand-subtitle">F21 · ESCENA COMPLETA</div>
           </div>
         </div>
         <div class="header-meta">
@@ -46,8 +46,8 @@
         <aside class="side-panel">
           <div class="panel-heading">
             <div class="eyebrow">ENTORN DE TREBALL</div>
-            <h1>F21 Pilot</h1>
-            <p>Geometria 3D original preparada per al runtime Three.js.</p>
+            <h1>F21 Escena completa</h1>
+            <p>Geometria municipal original, terreny LiDAR territorial i ortofotografia ICGC en una mateixa escena Three.js.</p>
           </div>
 
           <div class="stats-grid">
@@ -79,17 +79,18 @@
               <li>Quatre paquets de geometria, amb transformacions WCS.</li>
               <li>Deu capes DGN: quatre amb cotes 3D i sis planimètriques 2D a Z original.</li>
               <li>Coordenades mètriques EPSG:25831.</li>
-              <li>TIN de terreny derivat de 679.944 retorns LiDAR de classe 2.</li>
-              <li>Ortofotografia ICGC original a 10 cm/píxel, visualitzada amb una textura optimitzada a 20 cm/píxel.</li>
-              <li>Mostra del 5% del núvol LiDAR original: 1.112.431 punts.</li>
+              <li>Dotze cel·les originals ICGC LiDAR 2021–2023: 264.697.717 punts descodificats, amb 16.510.907 retorns de terreny de classe 2.</li>
+              <li>TIN de tota l'extensió construït amb coordenades reals de retorns de terreny; particions Delaunay d'1 km i arestes superiors a 5 m descartades.</li>
+              <li>Ortofotografia ICGC de tota l'extensió: mosaic original a 25 cm/píxel i textura runtime a 50 cm/píxel.</li>
+              <li>Mostra determinista de l'1% del núvol LiDAR original de tota l'escena.</li>
             </ul>
           </section>
 
           <div class="limitation">
             <span class="limitation-mark">!</span>
             <div>
-              <strong>Pilot estructural, no clon final</strong>
-              <p>El terreny visible és un TIN construït exclusivament amb retorns LiDAR de classe 2; no s'omplen buits ni es força cap superfície sota zones sense dades. La textura del visor és una còpia de visualització reduïda a 20 cm/píxel de l'ortofoto ICGC original de 10 cm/píxel, conservada íntegra al paquet d'adquisició. Les sis capes planimètriques 2D mantenen Z=0 i estan desactivades per defecte: no es drapejen fins que existeixi una superfície vàlida a tota la seva extensió. No es presenten superfícies sintètiques com si fossin dades reals.</p>
+              <strong>Escena completa en validació, no clon final</strong>
+              <p>El terreny s'ha construït exclusivament amb retorns originals de classe 2 de les dotze cel·les ICGC. Cada vèrtex correspon a un retorn real; no s'afegeixen vèrtexs sintètics ni s'interpolen superfícies fora dels triangles suportats. Les arestes superiors a 5 m s'ometen. L'ortofotografia runtime és un derivat de 50 cm/píxel del mosaic ICGC original de 25 cm/píxel, conservat separadament. La textura d'alta resolució del pilot es manté com a recurs independent per a la futura selecció de detall local. El datum vertical no s'afirma: es conserven les cotes Z originals. Les sis capes planimètriques 2D mantenen Z=0 i estan desactivades per defecte.</p>
             </div>
           </div>
         </aside>
