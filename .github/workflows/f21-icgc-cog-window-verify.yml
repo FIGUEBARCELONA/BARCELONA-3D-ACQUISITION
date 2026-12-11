@@ -1,0 +1,166 @@
+name: F21 ICGC AMB 25cm COG numeric window verification
+on:
+  push:
+    branches:
+      - work/f21-full-scene-integration-20261211
+    paths:
+      - ".github/workflows/f21-icgc-cog-window-verify.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify-cog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned raster readers
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir requests==2.32.5 rasterio==1.4.3 numpy==2.2.6
+      - name: Verify HTTP byte ranges and read five native 25 cm elevation windows
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/f21-icgc-cog/windows
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, json, re, requests, rasterio, numpy as np
+          from rasterio.windows import from_bounds, transform as window_transform
+
+          root=Path("/tmp/f21-icgc-cog")
+          url="https://datacloud.icgc.cat/datacloud/model-elevacions-terreny/tif_unzip/model-elevacions-terreny-lidar-amb-25cm-2022-2022.tif"
+          expected_size=24310268511
+          report={
+              "source":url,
+              "dataset":"Model d'elevacions del terreny LiDAR AMB 25 cm 2022",
+              "expected_file_bytes":expected_size,
+              "range_probe":{},
+              "raster":{},
+              "windows":[],
+          }
+
+          session=requests.Session()
+          session.headers.update({"User-Agent":"F21-ICGC-COG-window-verification/1.0","Accept":"image/tiff,*/*"})
+          probe=session.get(url,headers={"Range":"bytes=0-16383"},stream=True,timeout=(20,90),allow_redirects=True)
+          report["range_probe"]={
+              "status":probe.status_code,
+              "content_range":probe.headers.get("Content-Range"),
+              "accept_ranges":probe.headers.get("Accept-Ranges"),
+              "content_length":probe.headers.get("Content-Length"),
+              "final_url":probe.url,
+          }
+          if probe.status_code != 206:
+              probe.close()
+              raise RuntimeError("The official COG did not honor an HTTP byte-range request; refusing to read the 24.31 GB file.")
+          content_range=probe.headers.get("Content-Range","")
+          match=re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)",content_range.strip())
+          if not match:
+              probe.close()
+              raise RuntimeError("Missing or invalid Content-Range header.")
+          start,end,total=map(int,match.groups())
+          if start!=0 or end<1023 or total!=expected_size or end>=total:
+              probe.close()
+              raise RuntimeError(f"Unexpected COG range response: {content_range}")
+          first_block=probe.raw.read(min(end-start+1,16384))
+          report["range_probe"]["received_probe_bytes"]=len(first_block)
+          report["range_probe"]["probe_sha256"]=hashlib.sha256(first_block).hexdigest()
+          probe.close()
+          if len(first_block)<1024:
+              raise RuntimeError("COG byte-range probe returned too few bytes.")
+
+          vsi="/vsicurl/"+url
+          env_options={
+              "GDAL_DISABLE_READDIR_ON_OPEN":"EMPTY_DIR",
+              "CPL_VSIL_CURL_USE_HEAD":"YES",
+              "CPL_VSIL_CURL_ALLOWED_EXTENSIONS":".tif",
+              "CPL_VSIL_CURL_CACHE_SIZE":"16777216",
+              "GDAL_HTTP_MULTIRANGE":"YES",
+              "GDAL_HTTP_MERGE_CONSECUTIVE_RANGES":"YES",
+          }
+          with rasterio.Env(**env_options):
+              with rasterio.open(vsi,sharing=False) as ds:
+                  tags=ds.tags(ns="IMAGE_STRUCTURE")
+                  report["raster"]={
+                      "driver":ds.driver,
+                      "width":ds.width,
+                      "height":ds.height,
+                      "count":ds.count,
+                      "dtypes":list(ds.dtypes),
+                      "crs":str(ds.crs) if ds.crs else None,
+                      "transform":list(ds.transform),
+                      "bounds":list(ds.bounds),
+                      "nodata":ds.nodata,
+                      "block_shapes":[list(v) for v in ds.block_shapes],
+                      "overviews":ds.overviews(1) if ds.count else [],
+                      "image_structure":tags,
+                      "file_size_expected_bytes":expected_size,
+                  }
+                  if ds.driver!="GTiff" or ds.count!=1 or ds.dtypes[0]!="float32":
+                      raise RuntimeError("The official source is not a single-band Float32 GeoTIFF.")
+                  if ds.crs is None or ds.crs.to_epsg()!=25831:
+                      raise RuntimeError("Unexpected CRS; expected EPSG:25831.")
+                  if ds.nodata is None or abs(float(ds.nodata)+9999.0)>1e-6:
+                      raise RuntimeError(f"Unexpected NoData value: {ds.nodata}; expected -9999.")
+                  if abs(ds.transform.a-0.25)>1e-9 or abs(ds.transform.e+0.25)>1e-9:
+                      raise RuntimeError(f"Unexpected pixel size: {ds.transform}")
+
+                  windows=[
+                      ("pilot_west_south",428400.0,4580300.0),
+                      ("pilot_west_north",428400.0,4582700.0),
+                      ("pilot_east_south",431400.0,4580300.0),
+                      ("pilot_east_north",431400.0,4582700.0),
+                      ("pilot_centre",429900.0,4581300.0),
+                  ]
+                  for name,xmin,ymin in windows:
+                      win=from_bounds(xmin,ymin,xmin+100.0,ymin+100.0,ds.transform)
+                      win=win.round_offsets().round_lengths()
+                      arr=ds.read(1,window=win,masked=True)
+                      valid=arr.compressed()
+                      if arr.shape!=(400,400):
+                          raise RuntimeError(f"{name}: expected a native 400x400 window, got {arr.shape}.")
+                      if valid.size<160000*0.95:
+                          raise RuntimeError(f"{name}: fewer than 95% valid terrain pixels ({valid.size}/160000).")
+                      if not np.isfinite(valid).all():
+                          raise RuntimeError(f"{name}: non-finite terrain values.")
+                      if float(valid.min()) < -100.0 or float(valid.max()) > 1000.0:
+                          raise RuntimeError(f"{name}: implausible local elevation range.")
+                      profile=ds.profile.copy()
+                      profile.update(
+                          driver="GTiff",width=arr.shape[1],height=arr.shape[0],
+                          transform=window_transform(win,ds.transform),
+                          compress="DEFLATE",predictor=3,tiled=True,
+                          blockxsize=256,blockysize=256,nodata=float(ds.nodata),
+                      )
+                      target=root/"windows"/(name+".tif")
+                      with rasterio.open(target,"w",**profile) as out:
+                          out.write(np.ma.filled(arr,float(ds.nodata)).astype("float32"),1)
+                      report["windows"].append({
+                          "id":name,
+                          "bounds":[xmin,ymin,xmin+100.0,ymin+100.0],
+                          "shape":list(arr.shape),
+                          "valid_pixels":int(valid.size),
+                          "valid_pct":round(valid.size/arr.size*100,6),
+                          "min_m":float(valid.min()),
+                          "max_m":float(valid.max()),
+                          "mean_m":float(valid.mean()),
+                          "std_m":float(valid.std()),
+                          "p50_m":float(np.percentile(valid,50)),
+                          "sha256":hashlib.sha256(target.read_bytes()).hexdigest(),
+                          "bytes":target.stat().st_size,
+                      })
+
+          report["status"]="PASS_NUMERIC_COG_RANGE_READ"
+          (root/"F21_ICGC_AMB_25CM_COG_WINDOW_REPORT.json").write_text(json.dumps(report,indent=2)+"\n")
+          print(json.dumps(report,indent=2))
+          PY
+      - name: Upload official COG window samples and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-AMB-25CM-COG-WINDOW-VERIFICATION-20261211
+          path: /tmp/f21-icgc-cog/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
