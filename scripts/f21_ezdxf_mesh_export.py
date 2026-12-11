@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import array
+import collections
+import hashlib
+import json
+import math
+import pathlib
+import shutil
+import sys
+from datetime import datetime, timezone
+
+import ezdxf
+from ezdxf.math import Vec3
+from ezdxf.math.triangulation import mapbox_earcut_3d
+from ezdxf.render.mesh import MeshBuilder
+
+SOURCE = pathlib.Path("sources/data/F21_CARTOBCN")
+OUT = pathlib.Path("data/F21_THREEJS_GEOMETRY")
+REPORT_DIR = pathlib.Path("reports/F21_THREEJS_GEOMETRY")
+CONVERSION_REPORT = REPORT_DIR / "F21_LIBREDWG_CONVERSION.json"
+MAIN_REPORT = REPORT_DIR / "F21_THREEJS_GEOMETRY_REPORT.json"
+TOLERANCE_M = 0.001
+DEGENERATE_AREA2_EPSILON = 1e-10
+
+def sha256_file(path: pathlib.Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+def polygon_normal(points):
+    if len(points) < 3:
+        return None
+    p0 = points[0]
+    for i in range(1, len(points) - 1):
+        n = (points[i] - p0).cross(points[i + 1] - p0)
+        if n.magnitude > DEGENERATE_AREA2_EPSILON:
+            return n.normalize()
+    return None
+
+def planarity_error(points, normal):
+    if normal is None or len(points) < 4:
+        return 0.0
+    p0 = points[0]
+    return max(abs((p - p0).dot(normal)) for p in points)
+
+def triangulate_face(points):
+    if len(points) < 3:
+        return [], 0.0, False
+    normal = polygon_normal(points)
+    if normal is None:
+        return [], 0.0, False
+    deviation = planarity_error(points, normal)
+    if len(points) == 3:
+        return [(points[0], points[1], points[2])], deviation, False
+    if deviation <= TOLERANCE_M:
+        try:
+            triangles = list(mapbox_earcut_3d(points))
+            return triangles, deviation, False
+        except Exception:
+            pass
+    # Preserve every original vertex for warped faces or a failed polygon tessellation.
+    # This is a deterministic fan over the source polygon, not an extrusion or reconstruction.
+    triangles = [(points[0], points[i], points[i + 1]) for i in range(1, len(points) - 1)]
+    return triangles, deviation, deviation > TOLERANCE_M
+
+def write_array(path: pathlib.Path, values: array.array):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as f:
+        values.tofile(f)
+    return {"path": path.as_posix(), "bytes": path.stat().st_size, "sha256": sha256_file(path), "elements": len(values)}
+
+def main():
+    if sys.byteorder != "little":
+        raise SystemExit("Float32 export requires a little-endian runner.")
+    if not CONVERSION_REPORT.exists() or not MAIN_REPORT.exists():
+        raise SystemExit("Missing LibreDWG conversion report or base topography geometry report.")
+    conversion = json.loads(CONVERSION_REPORT.read_text(encoding="utf-8"))
+    report = json.loads(MAIN_REPORT.read_text(encoding="utf-8"))
+    report["building_meshes"] = []
+    output_summary = []
+
+    for source in conversion.get("building_sources", []):
+        barrio = source["barrio"]
+        dxf_path = pathlib.Path(source["normalized_dxf_path"])
+        dwg_path = SOURCE / "building_3D_DWG" / f"Barri_{barrio}_MTM_DWG" / f"Barri_{barrio}_MTM_DWG.dwg"
+        entry = {
+            "barrio": barrio,
+            "source_dwg": dwg_path.as_posix(),
+            "source_dwg_sha256": sha256_file(dwg_path),
+            "normalized_dxf": dxf_path.as_posix(),
+            "normalized_dxf_sha256": sha256_file(dxf_path),
+            "dxf_mesh_entity_count": source.get("dxf_scan", {}).get("mesh_entity_count", 0),
+            "status": "PENDING",
+        }
+        out_dir = OUT / f"building_3d_{barrio}"
+        if out_dir.exists():
+            shutil.rmtree(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            doc = ezdxf.readfile(dxf_path, legacy_mode=False)
+            msp = doc.modelspace()
+            entities = list(msp.query("MESH"))
+            entry["ezdxf_version"] = ezdxf.__version__
+            entry["dxf_version"] = doc.dxfversion
+            entry["insunits"] = doc.header.get("$INSUNITS")
+            entry["mesh_entity_count"] = len(entities)
+            entry["mesh_count_matches_dxf_scan"] = len(entities) == entry["dxf_mesh_entity_count"]
+
+            if not entities:
+                entry["status"] = "NO_MESH_ENTITIES_IN_MODELSPACE"
+                report["building_meshes"].append(entry)
+                output_summary.append(entry)
+                continue
+
+            # Pass 1: calculate the geospatial bounds from the original MESH vertices.
+            xmin = ymin = zmin = float("inf")
+            xmax = ymax = zmax = float("-inf")
+            layer_counts = collections.Counter()
+            subdivision_histogram = collections.Counter()
+            total_source_vertices = 0
+            total_source_faces = 0
+            for entity in entities:
+                layer_counts[entity.dxf.get("layer", "0")] += 1
+                subdivision = int(entity.dxf.get("subdivision_levels", 0) or 0)
+                subdivision_histogram[subdivision] += 1
+                total_source_vertices += len(entity.vertices)
+                total_source_faces += len(entity.faces)
+                for v in entity.vertices:
+                    x, y, z = float(v.x), float(v.y), float(v.z)
+                    xmin, ymin, zmin = min(xmin, x), min(ymin, y), min(zmin, z)
+                    xmax, ymax, zmax = max(xmax, x), max(ymax, y), max(zmax, z)
+
+            if not math.isfinite(xmin) or total_source_vertices == 0:
+                raise RuntimeError("MESH entities have no finite source vertices.")
+            origin = ((xmin + xmax) / 2.0, (ymin + ymax) / 2.0, (zmin + zmax) / 2.0)
+
+            positions = array.array("f")
+            normals = array.array("f")
+            items = []
+            face_size_histogram = collections.Counter()
+            total_triangles = 0
+            degenerate_triangles = 0
+            degenerate_faces = 0
+            nonplanar_faces = 0
+            fallback_faces = 0
+            max_planarity = 0.0
+            max_local_abs = 0.0
+            invalid_entities = 0
+
+            # Pass 2: tessellate each original MESH face and emit flat-shaded triangles.
+            for entity in entities:
+                try:
+                    builder = MeshBuilder.from_mesh(entity)
+                    start_vertex = len(positions) // 3
+                    entity_triangles = 0
+                    entity_faces = 0
+                    entity_degenerate = 0
+                    entity_nonplanar = 0
+                    entity_fallback = 0
+                    for face in builder.faces_as_vertices():
+                        points = list(face)
+                        if len(points) < 3:
+                            degenerate_faces += 1
+                            entity_degenerate += 1
+                            continue
+                        face_size_histogram[len(points)] += 1
+                        entity_faces += 1
+                        triangles, deviation, was_nonplanar = triangulate_face(points)
+                        max_planarity = max(max_planarity, deviation)
+                        if was_nonplanar:
+                            nonplanar_faces += 1
+                            entity_nonplanar += 1
+                        if len(points) > 3 and deviation > TOLERANCE_M:
+                            fallback_faces += 1
+                            entity_fallback += 1
+                        poly_normal = polygon_normal(points)
+                        if not triangles:
+                            degenerate_faces += 1
+                            entity_degenerate += 1
+                            continue
+                        for tri in triangles:
+                            a, b, c = tri
+                            cross = (b - a).cross(c - a)
+                            area2 = cross.magnitude
+                            if area2 <= DEGENERATE_AREA2_EPSILON:
+                                degenerate_triangles += 1
+                                entity_degenerate += 1
+                                continue
+                            if poly_normal is not None and cross.dot(poly_normal) < 0:
+                                b, c = c, b
+                                cross = -cross
+                            normal = cross.normalize()
+                            for p in (a, b, c):
+                                lx, ly, lz = float(p.x) - origin[0], float(p.y) - origin[1], float(p.z) - origin[2]
+                                max_local_abs = max(max_local_abs, abs(lx), abs(ly), abs(lz))
+                                positions.extend((lx, ly, lz))
+                                normals.extend((normal.x, normal.y, normal.z))
+                            entity_triangles += 1
+                    end_vertex = len(positions) // 3
+                    if end_vertex > start_vertex:
+                        items.append({
+                            "handle": entity.dxf.get("handle"),
+                            "layer": entity.dxf.get("layer", "0"),
+                            "color_index": entity.dxf.get("color"),
+                            "true_color": entity.dxf.get("true_color"),
+                            "subdivision_levels": int(entity.dxf.get("subdivision_levels", 0) or 0),
+                            "start_vertex": start_vertex,
+                            "vertex_count": end_vertex - start_vertex,
+                            "triangle_count": entity_triangles,
+                            "face_count": entity_faces,
+                            "degenerate_count": entity_degenerate,
+                            "nonplanar_face_count": entity_nonplanar,
+                            "fan_fallback_face_count": entity_fallback,
+                        })
+                    total_triangles += entity_triangles
+                except Exception as exc:
+                    invalid_entities += 1
+                    items.append({
+                        "handle": entity.dxf.get("handle"),
+                        "layer": entity.dxf.get("layer", "0"),
+                        "status": "ENTITY_EXPORT_FAILED",
+                        "error": repr(exc),
+                    })
+
+            if total_triangles == 0 or len(positions) == 0:
+                raise RuntimeError("No valid triangles were emitted from the source MESH faces.")
+            if len(positions) != len(normals):
+                raise RuntimeError("Position and normal buffer lengths differ.")
+            if len(positions) % 9 != 0:
+                raise RuntimeError("Non-indexed triangle buffer is not divisible by 9 floats.")
+
+            position_file = out_dir / "positions.f32"
+            normal_file = out_dir / "normals.f32"
+            buffers = {
+                "positions": write_array(position_file, positions),
+                "normals": write_array(normal_file, normals),
+            }
+            meta = {
+                "project": "Barcelona 3D — F21 pilot",
+                "barrio": barrio,
+                "source": {
+                    "dwg_path": dwg_path.as_posix(),
+                    "dwg_sha256": entry["source_dwg_sha256"],
+                    "dxf_path": dxf_path.as_posix(),
+                    "dxf_sha256": entry["normalized_dxf_sha256"],
+                    "dwg_signature": "AC1027",
+                    "declared_crs": "EPSG:25831",
+                    "units": "metre",
+                    "meters_per_unit": 1.0,
+                },
+                "parser": {"name": "ezdxf", "version": ezdxf.__version__, "license": "MIT"},
+                "triangulation": {
+                    "method": "MESH WCS vertices/faces; mapbox earcut for planar n-gons; source-vertex fan only for non-planar faces",
+                    "planarity_tolerance_m": TOLERANCE_M,
+                    "flat_shaded_face_normals": True,
+                },
+                "geospatial": {
+                    "crs": "EPSG:25831",
+                    "origin_float64": origin,
+                    "world_bounds": {"min": [xmin, ymin, zmin], "max": [xmax, ymax, zmax]},
+                    "local_bounds": {
+                        "min": [xmin - origin[0], ymin - origin[1], zmin - origin[2]],
+                        "max": [xmax - origin[0], ymax - origin[1], zmax - origin[2]],
+                    },
+                    "float32_error_bound_m": max_local_abs * (2 ** -23),
+                },
+                "source_mesh": {
+                    "mesh_entity_count": len(entities),
+                    "source_vertex_count": total_source_vertices,
+                    "source_face_count": total_source_faces,
+                    "face_size_histogram": dict(sorted(face_size_histogram.items())),
+                    "layer_entity_counts": dict(sorted(layer_counts.items())),
+                    "subdivision_levels_histogram": dict(sorted(subdivision_histogram.items())),
+                },
+                "exported_geometry": {
+                    "vertex_count": len(positions) // 3,
+                    "triangle_count": total_triangles,
+                    "degenerate_triangles": degenerate_triangles,
+                    "degenerate_faces": degenerate_faces,
+                    "nonplanar_faces": nonplanar_faces,
+                    "fan_fallback_faces": fallback_faces,
+                    "max_planarity_error_m": max_planarity,
+                    "invalid_entities": invalid_entities,
+                    "buffers": buffers,
+                    "items_path": (out_dir / "mesh_items.json").as_posix(),
+                },
+            }
+            items_path = out_dir / "mesh_items.json"
+            items_path.write_text(json.dumps(items, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            meta["exported_geometry"]["items_sha256"] = sha256_file(items_path)
+            meta_path = out_dir / "mesh_meta.json"
+            meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            meta["exported_geometry"]["meta_sha256"] = sha256_file(meta_path)
+
+            status = "MESH_BUFFERS_PREPARED"
+            if invalid_entities or degenerate_triangles or degenerate_faces:
+                status = "PARTIAL_MESH_BUFFERS"
+            if subdivision_histogram.get(0, 0) != len(entities):
+                status = "SUBDIVISION_PENDING"
+            entry.update({
+                "status": status,
+                "mesh_entity_count": len(entities),
+                "source_vertex_count": total_source_vertices,
+                "source_face_count": total_source_faces,
+                "triangle_count": total_triangles,
+                "vertex_count": len(positions) // 3,
+                "degenerate_triangles": degenerate_triangles,
+                "degenerate_faces": degenerate_faces,
+                "nonplanar_faces": nonplanar_faces,
+                "fan_fallback_faces": fallback_faces,
+                "max_planarity_error_m": max_planarity,
+                "invalid_entities": invalid_entities,
+                "layer_entity_counts": dict(sorted(layer_counts.items())),
+                "subdivision_levels_histogram": dict(sorted(subdivision_histogram.items())),
+                "geospatial_bounds": meta["geospatial"]["world_bounds"],
+                "origin_float64": origin,
+                "float32_error_bound_m": meta["geospatial"]["float32_error_bound_m"],
+                "buffers": buffers,
+                "items_path": items_path.as_posix(),
+                "meta_path": meta_path.as_posix(),
+            })
+        except Exception as exc:
+            entry["status"] = "FAILED"
+            entry["error"] = repr(exc)
+
+        report["building_meshes"].append(entry)
+        output_summary.append(entry)
+        del doc
+
+    ready = sum(1 for x in report["building_meshes"] if x["status"] == "MESH_BUFFERS_PREPARED")
+    lines_ready = sum(1 for x in report.get("topography_lines", []) if x.get("status") == "THREEJS_LINES_READY")
+    report["pipeline"]["building_mesh_reader"] = f"ezdxf {ezdxf.__version__}"
+    report["pipeline"]["building_mesh_export"] = "WCS MESH faces tessellated to non-indexed flat-shaded triangle buffers"
+    report["conversion_summary"] = conversion.get("summary")
+    report["summary"] = {
+        "building_packages_expected": 4,
+        "building_packages_buffers_prepared": ready,
+        "topography_dgn_expected": 10,
+        "topography_dgn_threejs_lines_ready": lines_ready,
+        "total_buffers_written": sum(
+            len(x.get("buffers", {})) for x in report["building_meshes"]
+        ) + sum(len(x.get("geometry", {}).get("buffers", {})) for x in report.get("topography_lines", [])),
+        "three_revision": "182",
+        "runtime_import": "NOT_PERFORMED",
+    }
+    report["status"] = "COMPLETE" if ready == 4 and lines_ready == 10 else "PARTIAL"
+    MAIN_REPORT.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (REPORT_DIR / "F21_EZDXF_MESH_EXPORT.json").write_text(json.dumps({
+        "generated_utc": datetime.now(timezone.utc).isoformat(),
+        "ezdxf_version": ezdxf.__version__,
+        "building_results": output_summary,
+        "summary": report["summary"],
+        "status": report["status"],
+    }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (REPORT_DIR / "F21_EZDXF_MESH_EXPORT.sha256").write_text(
+        sha256_file(REPORT_DIR / "F21_EZDXF_MESH_EXPORT.json") + "  F21_EZDXF_MESH_EXPORT.json\n",
+        encoding="utf-8",
+    )
+    print(json.dumps(report["summary"], ensure_ascii=False, indent=2))
+    print("STATUS:", report["status"])
+    if report["status"] != "COMPLETE":
+        raise SystemExit(2)
+
+if __name__ == "__main__":
+    main()
