@@ -7,6 +7,9 @@ on:
       - ".github/workflows/f21-full-scene-tin-comparison.yml"
       - "scripts/f21/compare_full_scene_tin_5m_8m.py"
       - "scripts/f21/build_full_scene_terrain.py"
+concurrency:
+  group: f21-tin-comparison-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
   actions: read
@@ -116,7 +119,11 @@ jobs:
           assert set(r["variants"]["5m"]["per_barrio"])=={"01","08","09","10"}
           assert set(r["variants"]["8m"]["per_barrio"])=={"01","08","09","10"}
           for v in ("5m","8m"):
-              assert r["variants"][v]["triangulation_rejections"]["accepted_triangles"]==r["variants"][v]["triangles"]
+              rej=r["variants"][v]["triangulation_rejections"]
+              assert rej["accepted_triangles"]==r["variants"][v]["triangles"]
+              assert rej["candidate_triangles_in_core"]==rej["accepted_triangles"]+rej["discarded_max_edge"]+rej["discarded_area"]
+              size=r["variants"][v]["memory_and_size"]
+              assert size["mesh_binary_bytes"]==size["mesh_vertex_bytes"]+size["mesh_index_bytes"]
               assert r["variants"][v]["memory_and_size"]["peak_process_rss_kib"] is not None
           print("F21_TIN_COMPARISON_REPORT_VALID",json.dumps(r["comparison"],ensure_ascii=False))
           PY
