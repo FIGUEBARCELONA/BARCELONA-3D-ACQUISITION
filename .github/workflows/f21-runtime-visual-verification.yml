@@ -1,0 +1,131 @@
+name: F21 Three.js runtime visual verification
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-runtime-visual-verification.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  visual-verification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download the completed F21 runtime artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ThreeJS-PILOT-RUNTIME
+          run-id: 48780464442
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: site
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Playwright visual test runner
+        run: |
+          mkdir -p /tmp/f21-visual
+          npm install --prefix /tmp/f21-visual --no-audit --no-fund playwright
+          node /tmp/f21-visual/node_modules/playwright/cli.js install --with-deps chromium
+
+      - name: Start local static server
+        run: |
+          python3 -m http.server 8765 --directory site >/tmp/f21-viewer-http.log 2>&1 &
+          echo $! >/tmp/f21-viewer-http.pid
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8765/ >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/f21-viewer-http.log
+          exit 1
+
+      - name: Render and verify all original geometry in Chromium
+        run: |
+          cat > /tmp/f21-visual/verify.cjs <<'JS'
+          const fs = require("node:fs");
+          const { chromium } = require("/tmp/f21-visual/node_modules/playwright");
+          (async () => {
+            const browser = await chromium.launch({
+              headless: true,
+              args: [
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--enable-webgl",
+                "--ignore-gpu-blocklist",
+                "--use-gl=angle",
+                "--use-angle=swiftshader",
+                "--enable-unsafe-swiftshader"
+              ]
+            });
+            const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1 });
+            const errors = [];
+            page.on("pageerror", e => errors.push(String(e)));
+            page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
+            let status = "TIMEOUT";
+            try {
+              await page.goto("http://127.0.0.1:8765/", { waitUntil: "domcontentloaded", timeout: 60000 });
+              await page.waitForFunction(() => {
+                const s = document.querySelector("#runtime-state")?.textContent?.trim();
+                return s === "VALIDAT" || s === "ERROR";
+              }, { timeout: 360000 });
+              status = await page.locator("#runtime-state").textContent();
+              await page.waitForTimeout(1500);
+              const result = await page.evaluate(() => {
+                const value = id => document.querySelector(id)?.textContent?.trim() || null;
+                const canvas = document.querySelector("#viewport canvas");
+                let webgl = false;
+                if (canvas) {
+                  try { webgl = !!(canvas.getContext("webgl2") || canvas.getContext("webgl")); } catch {}
+                }
+                return {
+                  runtime_state: value("#runtime-state"),
+                  scene_status: value("#scene-status"),
+                  packages: value("#stat-tiles"),
+                  mesh_entities: value("#stat-entities"),
+                  triangles: value("#stat-triangles"),
+                  line_segments: value("#stat-lines"),
+                  layer_controls: document.querySelectorAll("#layer-controls .layer-control").length,
+                  canvas_width: canvas?.width || 0,
+                  canvas_height: canvas?.height || 0,
+                  webgl_context: webgl
+                };
+              });
+              await page.screenshot({ path: "/tmp/F21_PILOT_VISUAL_VERIFICATION.png", fullPage: true });
+              const report = { result, browser: await browser.version(), console_errors: errors };
+              fs.writeFileSync("/tmp/F21_PILOT_VISUAL_VERIFICATION.json", JSON.stringify(report, null, 2) + "\n");
+              console.log(JSON.stringify(report, null, 2));
+              if (result.runtime_state !== "VALIDAT" ||
+                  result.scene_status !== "GEOMETRIA ORIGINAL CARREGADA" ||
+                  Number(result.packages) !== 4 ||
+                  result.layer_controls !== 14 ||
+                  Number(result.mesh_entities) !== 54411 ||
+                  Number(result.triangles) <= 0 ||
+                  Number(result.line_segments) <= 0 ||
+                  result.canvas_width <= 0 || result.canvas_height <= 0 ||
+                  !result.webgl_context) {
+                throw new Error("F21 runtime visual acceptance criteria not met.");
+              }
+            } finally {
+              await browser.close();
+            }
+          })().catch(e => { console.error(e); process.exit(1); });
+          JS
+          node /tmp/f21-visual/verify.cjs
+
+      - name: Upload visual verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ThreeJS-PILOT-VISUAL-VERIFICATION
+          path: |
+            /tmp/F21_PILOT_VISUAL_VERIFICATION.png
+            /tmp/F21_PILOT_VISUAL_VERIFICATION.json
+            /tmp/f21-viewer-http.log
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
