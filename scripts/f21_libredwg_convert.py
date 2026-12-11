@@ -70,7 +70,7 @@ def main():
     executables = list(extract_dir.rglob("dwgread.exe"))
     if not executables:
         raise SystemExit("dwgread.exe not found in verified LibreDWG release ZIP")
-    exe = executables[0]
+    exe = executables[0].resolve()
     env = os.environ.copy()
     env["PATH"] = str(exe.parent) + os.pathsep + env.get("PATH", "")
 
@@ -85,8 +85,8 @@ def main():
         if len(candidates) != 1:
             results.append({"barrio": barrio, "status": "SOURCE_FILE_CARDINALITY_ERROR", "files": [str(p) for p in candidates]})
             continue
-        source = candidates[0]
-        dxf = WORK / f"Barri_{barrio}_MTM_DWG.dxf"
+        source = candidates[0].resolve()
+        dxf = (WORK / f"Barri_{barrio}_MTM_DWG.dxf").resolve()
         cmd = [str(exe), "-O", "DXF", "-o", str(dxf), str(source)]
         proc = subprocess.run(cmd, cwd=exe.parent, env=env, capture_output=True, text=True, timeout=900)
         result = {
