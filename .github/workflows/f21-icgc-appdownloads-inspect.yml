@@ -1,0 +1,140 @@
+name: F21 inspect ICGC GeoTIFF area-download endpoint
+on:
+  push:
+    branches:
+      - work/f21-full-scene-qa-20261211
+permissions:
+  contents: read
+jobs:
+  inspect-icgc-download-app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout QA branch
+        uses: actions/checkout@v4
+        with:
+          ref: work/f21-full-scene-qa-20261211
+
+      - name: Fetch the public ICGC download portal and the exact AMB GeoTIFF form
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/icgc-app-inspect
+          curl --fail --location --retry 3 \
+            --user-agent "F21-open-data-source-validation/1.0" \
+            "https://visors.icgc.cat/appdownloads/?c=fmevtld" \
+            -o /tmp/icgc-app-inspect/appdownloads.html
+
+          set +e
+          form_http=$(curl --location --silent --show-error --retry 3 \
+            --user-agent "F21-open-data-source-validation/1.0" \
+            --write-out "%{http_code}" \
+            "https://descarregues.icgc.cat/downloadForm/428282/4580195/431693/4582983/171/cat/tif/950.8" \
+            -o /tmp/icgc-app-inspect/amb_mdt_25cm_download_form.html)
+          form_exit=$?
+          set -e
+          printf 'http_status=%s\ncurl_exit_status=%s\n' "$form_http" "$form_exit" \
+            > /tmp/icgc-app-inspect/download_form_status.txt
+
+          python - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.parse import urljoin
+          import json, re, subprocess
+
+          root=Path("/tmp/icgc-app-inspect")
+          base="https://visors.icgc.cat/appdownloads/"
+
+          class PortalParser(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.scripts=[]
+                  self.forms=[]
+                  self.current=None
+                  self.title_parts=[]
+                  self.in_title=False
+              def handle_starttag(self,tag,attrs):
+                  attrs=dict(attrs)
+                  if tag.lower()=="script" and attrs.get("src"):
+                      self.scripts.append(urljoin(base,attrs["src"]))
+                  if tag.lower()=="title":
+                      self.in_title=True
+                  if tag.lower()=="form":
+                      self.current={"action":attrs.get("action"),"method":attrs.get("method"),"inputs":[],"selects":[],"buttons":[]}
+                      self.forms.append(self.current)
+                  elif self.current is not None and tag.lower()=="input":
+                      self.current["inputs"].append({k:attrs.get(k) for k in ["type","name","value","required"]})
+                  elif self.current is not None and tag.lower()=="select":
+                      self.current["selects"].append({"name":attrs.get("name"),"id":attrs.get("id")})
+                  elif self.current is not None and tag.lower()=="button":
+                      self.current["buttons"].append({"name":attrs.get("name"),"type":attrs.get("type"),"id":attrs.get("id")})
+              def handle_endtag(self,tag):
+                  if tag.lower()=="form":
+                      self.current=None
+                  if tag.lower()=="title":
+                      self.in_title=False
+              def handle_data(self,data):
+                  if self.in_title:
+                      self.title_parts.append(data)
+
+          portal=PortalParser()
+          html=(root/"appdownloads.html").read_text(errors="replace")
+          portal.feed(html)
+
+          form_path=root/"amb_mdt_25cm_download_form.html"
+          form_html=form_path.read_text(errors="replace") if form_path.exists() else ""
+          form_parser=PortalParser()
+          form_parser.feed(form_html)
+
+          script_urls=list(dict.fromkeys(portal.scripts))
+          fetched=[]
+          for i,url in enumerate(script_urls[:30]):
+              target=root/f"bundle_{i:02d}.js"
+              p=subprocess.run(
+                  ["curl","--fail","--location","--silent","--show-error","--retry","2",url,"-o",str(target)],
+                  text=True,capture_output=True
+              )
+              if p.returncode==0 and target.exists():
+                  fetched.append({"url":url,"file":target.name,"bytes":target.stat().st_size})
+
+          patterns=[
+              r'''https?://[^\s"'<>]+''',
+              r'''/[^\s"'<>]*(?:api|download|geotiff|fmevt|elevation)[^\s"'<>]*''',
+              r'''[^\s"'<>]*(?:download|geotiff|fmevt|elevation)[^\s"'<>]*'''
+          ]
+          matches=set()
+          for item in fetched:
+              text=(root/item["file"]).read_text(errors="replace")
+              for pattern in patterns:
+                  matches.update(re.findall(pattern,text,re.I))
+
+          status=(root/"download_form_status.txt").read_text().strip() if (root/"download_form_status.txt").exists() else "missing"
+          report={
+              "portal_page_bytes":len(html.encode()),
+              "portal_title":"".join(portal.title_parts).strip(),
+              "product_series_id":171,
+              "product_name":"Model d'Elevacions del Terreny Lidar AMB 25cm 2022",
+              "requested_format":"tif",
+              "requested_crs":"EPSG:25831",
+              "requested_bbox_integer":[428282,4580195,431693,4582983],
+              "requested_area_ha":950.8,
+              "download_form_status":status,
+              "download_form_bytes":form_path.stat().st_size if form_path.exists() else 0,
+              "download_form_title":"".join(form_parser.title_parts).strip(),
+              "download_form_forms":form_parser.forms,
+              "download_form_text_excerpt":re.sub(r"\s+"," ",form_html)[:3000],
+              "script_urls_found":len(script_urls),
+              "scripts_fetched":fetched,
+              "endpoint_candidates":sorted(matches)[:500]
+          }
+          (root/"ICGC_APPDOWNLOADS_ENDPOINT_REPORT.json").write_text(json.dumps(report,indent=2)+"\n")
+          print(json.dumps(report,indent=2))
+          PY
+
+      - name: Upload ICGC download portal and exact-area form inspection
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-APPDOWNLOADS-EXACT-AREA-FORM-20261211
+          path: /tmp/icgc-app-inspect/
+          if-no-files-found: warn
+          retention-days: 30
