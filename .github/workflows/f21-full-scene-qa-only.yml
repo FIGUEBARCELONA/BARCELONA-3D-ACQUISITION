@@ -81,6 +81,7 @@ jobs:
           NODE
 
       - name: Probe the official ICGC 25 cm AMB LiDAR DTM WMS as elevation data
+        if: always()
         run: |
           set -euo pipefail
           mkdir -p /tmp/icgc-dtm-probe
@@ -101,6 +102,7 @@ jobs:
           file /tmp/icgc-dtm-probe/amb_mdt_25cm_wms_sample.tif || true
 
       - name: Inspect ICGC WMS TIFF values, data type and georeferencing
+        if: always()
         run: |
           python -m pip install --disable-pip-version-check --no-cache-dir rasterio==1.4.3 numpy==2.1.3
           python - <<'PY'
@@ -109,6 +111,8 @@ jobs:
           import numpy as np
 
           root = Path("/tmp/icgc-dtm-probe")
+          capabilities_path = root / "GetCapabilities.xml"
+          sample_path = root / "amb_mdt_25cm_wms_sample.tif"
           report = {
               "service": "ICGC WMS Elevacions territorial",
               "layer": "model-elevacions-terreny-amb-lidar-25cm-2022",
@@ -116,13 +120,15 @@ jobs:
               "requested_bbox": [429000, 4581000, 430000, 4582000],
               "requested_size": [512, 512],
               "requested_format": "image/tiff",
-              "download_status": (root / "download_status.txt").read_text().strip(),
-              "capabilities_bytes": (root / "GetCapabilities.xml").stat().st_size,
+              "download_status": (root / "download_status.txt").read_text().strip()
+                  if (root / "download_status.txt").exists() else "probe-step-did-not-create-status",
+              "capabilities_bytes": capabilities_path.stat().st_size if capabilities_path.exists() else 0,
           }
           try:
               import rasterio
-              path = root / "amb_mdt_25cm_wms_sample.tif"
-              with rasterio.open(path) as ds:
+              if not sample_path.exists():
+                  raise FileNotFoundError("The WMS TIFF sample was not downloaded.")
+              with rasterio.open(sample_path) as ds:
                   arr = ds.read(1, masked=True)
                   valid = arr.compressed()
                   report.update({
@@ -162,7 +168,6 @@ jobs:
             /tmp/F21_FULL_SCENE_VISUAL_VERIFICATION.png
             /tmp/F21_FULL_SCENE_TERRAIN_HIDDEN.png
             /tmp/F21_FULL_SCENE_TERRAIN_ONLY.png
-            /tmp/F21_FULL_SCENE_PLANIMETRIC_2D_ONLY.png
             /tmp/F21_FULL_SCENE_VISUAL_VERIFICATION.json
             /tmp/f21-full-scene-qa-http.log
             /tmp/icgc-dtm-probe/
