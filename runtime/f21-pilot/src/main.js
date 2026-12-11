@@ -281,7 +281,6 @@ async function start() {
       const bounds = line.geometry.geospatial_bounds;
       return (bounds.world_max[2] - bounds.world_min[2]) > 0.01;
     });
-    const planimetricLines = topographyLines.filter((line) => !elevatedLines.includes(line));
     const boundsList = report.building_meshes.map((entry) => entry.geospatial_bounds);
     for (const line of topographyLines) {
       boundsList.push({ min: line.geometry.geospatial_bounds.world_min, max: line.geometry.geospatial_bounds.world_max });
