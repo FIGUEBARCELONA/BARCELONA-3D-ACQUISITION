@@ -5,7 +5,7 @@ Every terrain vertex is an actual ICGC class-2 ground return or class-8 model
 key point. These are the two LiDAR classes required by ICGC for the 2021-2023
 DTM. The script selects the nearest real return to each 2 m XY grid-cell centre,
 triangulates the selected points with per-kilometre Delaunay partitions, and
-rejects triangles whose longest edge exceeds 5 m. It never creates or
+rejects triangles whose longest edge exceeds the configured threshold. It never creates or
 interpolates vertices.
 """
 from __future__ import annotations
@@ -161,7 +161,18 @@ def build_mesh_tiles(
     total_vertices = 0
     total_triangles = 0
     total_area = 0.0
-    rejection_counts = {"candidate_triangles": 0, "discarded_max_edge": 0, "discarded_area": 0, "discarded_outside_partition_core": 0, "accepted_triangles": 0}
+    rejection_counts = {
+        "candidate_triangles_in_core": 0,
+        "candidate_triangles_including_halo": 0,
+        "discarded_max_edge": 0,
+        "discarded_max_edge_area_m2": 0.0,
+        "max_discarded_edge_length_m": 0.0,
+        "discarded_area": 0,
+        "discarded_area_m2": 0.0,
+        "discarded_outside_partition_core": 0,
+        "accepted_triangles": 0,
+        "accepted_triangle_area_m2": 0.0,
+    }
     edge_limit_squared = max_edge * max_edge
 
     for tile_y in range(int(y_start), int(y_stop), 1000):
@@ -207,11 +218,22 @@ def build_mesh_tiles(
             in_core = ((centroid_x >= core["xmin"]) & (centroid_x <= core["xmax"]) &
                        (centroid_y >= core["ymin"]) & (centroid_y <= core["ymax"]))
             keep = within_edge & valid_area & in_core
-            rejection_counts["candidate_triangles"] += int(len(simplices))
-            rejection_counts["discarded_max_edge"] += int(np.count_nonzero(~within_edge))
-            rejection_counts["discarded_area"] += int(np.count_nonzero(within_edge & ~valid_area))
-            rejection_counts["discarded_outside_partition_core"] += int(np.count_nonzero(within_edge & valid_area & ~in_core))
+            long_edge_rejected = in_core & ~within_edge
+            area_rejected = in_core & within_edge & ~valid_area
+            rejection_counts["candidate_triangles_including_halo"] += int(len(simplices))
+            rejection_counts["candidate_triangles_in_core"] += int(np.count_nonzero(in_core))
+            rejection_counts["discarded_max_edge"] += int(np.count_nonzero(long_edge_rejected))
+            rejection_counts["discarded_max_edge_area_m2"] += float(np.sum(area[long_edge_rejected]))
+            if np.any(long_edge_rejected):
+                rejection_counts["max_discarded_edge_length_m"] = max(
+                    rejection_counts["max_discarded_edge_length_m"],
+                    float(np.sqrt(np.max(max_edge2[long_edge_rejected]))),
+                )
+            rejection_counts["discarded_area"] += int(np.count_nonzero(area_rejected))
+            rejection_counts["discarded_area_m2"] += float(np.sum(area[area_rejected]))
+            rejection_counts["discarded_outside_partition_core"] += int(np.count_nonzero(~in_core))
             rejection_counts["accepted_triangles"] += int(np.count_nonzero(keep))
+            rejection_counts["accepted_triangle_area_m2"] += float(np.sum(area[keep]))
             selected_triangles = simplices[keep]
             if len(selected_triangles) == 0:
                 raise SystemExit(f"No supported terrain triangles for partition E{tile_x} N{tile_y}.")
