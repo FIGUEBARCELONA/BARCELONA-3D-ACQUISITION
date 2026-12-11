@@ -466,11 +466,11 @@ def main():
             )
             if subdivision_histogram.get(0, 0) != len(entities):
                 status = "SUBDIVISION_PENDING"
-            elif invalid_entities or degenerate_triangles or nonplanar_faces or fallback_faces or untriangulable_faces:
+            elif invalid_entities or nonplanar_faces or fallback_faces or untriangulable_faces:
                 status = "PARTIAL_MESH_BUFFERS"
-            elif degenerate_faces and zero_area_faces_only:
+            elif degenerate_faces + degenerate_triangles and zero_area_faces_only:
                 status = "MESH_BUFFERS_PREPARED_WITH_ZERO_AREA_FACES_OMITTED"
-            elif degenerate_faces:
+            elif degenerate_faces + degenerate_triangles:
                 status = "PARTIAL_MESH_BUFFERS"
             entry.update({
                 "status": status,
@@ -519,7 +519,7 @@ def main():
     zero_area_faces_omitted = sum(x.get("zero_area_faces_omitted", 0) for x in report["building_meshes"])
     lines_ready = sum(1 for x in report.get("topography_lines", []) if x.get("status") == "THREEJS_LINES_READY")
     report["pipeline"]["building_mesh_reader"] = f"ezdxf {ezdxf.__version__}"
-    report["pipeline"]["building_mesh_export"] = "WCS MESH faces tessellated to non-indexed flat-shaded triangle buffers"
+    report["pipeline"]["building_mesh_export"] = "WCS MESH faces tessellated to non-indexed flat-shaded buffers; precision-risk triangles rebased to per-triangle orthonormal frames"
     report["conversion_summary"] = conversion.get("summary")
     report["summary"] = {
         "building_packages_expected": 4,
