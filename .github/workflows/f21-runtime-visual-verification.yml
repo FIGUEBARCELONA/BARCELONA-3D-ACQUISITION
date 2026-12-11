@@ -1,31 +1,95 @@
-name: F21 Three.js runtime visual verification
+name: F21 Three.js runtime build and visual verification
 on:
   push:
     branches:
       - work/f21-pilot-source-recovery-20261211
     paths:
       - ".github/workflows/f21-runtime-visual-verification.yml"
+      - "runtime/f21-pilot/**"
 permissions:
   contents: read
   actions: read
 jobs:
-  visual-verification:
+  build-and-visual-verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
-      - name: Download the completed F21 runtime artifact
+      - name: Checkout runtime source
+        uses: actions/checkout@v4
+        with:
+          ref: work/f21-pilot-source-recovery-20261211
+
+      - name: Find latest successful F21 geometry export
+        id: geometry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/449580898/runs?branch=${GITHUB_REF_NAME}&status=success&per_page=20" --jq '.workflow_runs | map(select(.conclusion == "success")) | .[0].id')"
+          if [ -z "$run_id" ] || [ "$run_id" = "null" ]; then
+            echo "No successful F21 geometry export is available for this branch."
+            exit 1
+          fi
+          echo "Using geometry export run $run_id"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
+      - name: Download validated original geometry
         uses: actions/download-artifact@v4
         with:
-          name: F21-ThreeJS-PILOT-RUNTIME
-          run-id: 48780464442
+          name: F21-ThreeJS-geometry-final-20261211
+          run-id: ${{ steps.geometry.outputs.run_id }}
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          path: site
+          path: runtime/f21-pilot/public
+
+      - name: Verify all ten DGN source layers in the geometry report
+        working-directory: runtime/f21-pilot
+        run: |
+          cp README.md public/README.md
+          node - <<'NODE'
+          const fs = require("node:fs");
+          const p = "public/reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json";
+          const r = JSON.parse(fs.readFileSync(p, "utf8"));
+          const lines = r.topography_lines || [];
+          const segments = lines.reduce((n, x) => n + (x.geometry?.line_segment_count || 0), 0);
+          const result = {
+            status: r.status,
+            building_packages: r.summary?.building_packages_threejs_mesh_ready,
+            mesh_entities: r.summary?.building_mesh_entities_batched,
+            dgn_layers: lines.length,
+            dgn_layers_ready: lines.filter(x => x.status === "THREEJS_LINES_READY").length,
+            dgn_line_segments: segments
+          };
+          console.log(JSON.stringify(result, null, 2));
+          if (r.status !== "COMPLETE" ||
+              result.building_packages !== 4 ||
+              result.mesh_entities !== 54411 ||
+              result.dgn_layers !== 10 ||
+              result.dgn_layers_ready !== 10 ||
+              segments !== 2820592) process.exit(1);
+          NODE
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: npm
+          cache-dependency-path: runtime/f21-pilot/package.json
+
+      - name: Install pinned viewer dependencies
+        working-directory: runtime/f21-pilot
+        run: npm install --no-audit --no-fund
+
+      - name: Build self-contained Three.js viewer
+        working-directory: runtime/f21-pilot
+        run: npm run build
+
+      - name: Verify executable viewer bundle
+        working-directory: runtime/f21-pilot
+        run: |
+          test -s dist/index.html
+          test -s dist/reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json
+          test -s dist/data/F21_THREEJS_GEOMETRY/building_3d_01/positions.f32
+          test -s dist/data/F21_THREEJS_GEOMETRY/topography_lines/sheet_O17D/segments.f32
 
       - name: Install Playwright visual test runner
         run: |
@@ -35,7 +99,7 @@ jobs:
 
       - name: Start local static server
         run: |
-          python3 -m http.server 8765 --directory site >/tmp/f21-viewer-http.log 2>&1 &
+          python3 -m http.server 8765 --directory runtime/f21-pilot/dist >/tmp/f21-viewer-http.log 2>&1 &
           echo $! >/tmp/f21-viewer-http.pid
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8765/ >/dev/null; then exit 0; fi
@@ -44,7 +108,7 @@ jobs:
           cat /tmp/f21-viewer-http.log
           exit 1
 
-      - name: Render and verify all original geometry in Chromium
+      - name: Render and verify all ten DGN layers in Chromium
         run: |
           cat > /tmp/f21-visual/verify.cjs <<'JS'
           const fs = require("node:fs");
@@ -62,21 +126,23 @@ jobs:
                 "--enable-unsafe-swiftshader"
               ]
             });
-            const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1 });
+            const page = await browser.newPage({ viewport: { width: 1600, height: 1100 }, deviceScaleFactor: 1 });
             const errors = [];
             page.on("pageerror", e => errors.push(String(e)));
             page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
-            let status = "TIMEOUT";
             try {
               await page.goto("http://127.0.0.1:8765/", { waitUntil: "domcontentloaded", timeout: 60000 });
               await page.waitForFunction(() => {
                 const s = document.querySelector("#runtime-state")?.textContent?.trim();
                 return s === "VALIDAT" || s === "ERROR";
               }, { timeout: 360000 });
-              status = await page.locator("#runtime-state").textContent();
-              await page.waitForTimeout(1500);
               const result = await page.evaluate(() => {
                 const value = id => document.querySelector(id)?.textContent?.trim() || null;
+                const rows = [...document.querySelectorAll("#layer-controls .layer-control")];
+                const has = (row, label) => row.textContent.includes(label);
+                const buildingRows = rows.filter(row => has(row, "Edificació ·"));
+                const topo3dRows = rows.filter(row => has(row, "Topografia 3D ·"));
+                const plan2dRows = rows.filter(row => has(row, "Planimetria 2D ·"));
                 const canvas = document.querySelector("#viewport canvas");
                 let webgl = false;
                 if (canvas) {
@@ -89,19 +155,26 @@ jobs:
                   mesh_entities: value("#stat-entities"),
                   triangles: value("#stat-triangles"),
                   line_segments: value("#stat-lines"),
-                  layer_controls: document.querySelectorAll("#layer-controls .layer-control").length,
+                  layer_controls: rows.length,
+                  building_layers: buildingRows.length,
+                  topography_layers: topo3dRows.length + plan2dRows.length,
+                  elevated_topography_layers: topo3dRows.length,
+                  planimetric_2d_layers: plan2dRows.length,
+                  planimetric_2d_checked: plan2dRows.filter(row => row.querySelector("input")?.checked).length,
                   canvas_width: canvas?.width || 0,
                   canvas_height: canvas?.height || 0,
                   webgl_context: webgl
                 };
               });
+              await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
+              await page.waitForTimeout(500);
               const report = { result, browser: await browser.version(), console_errors: errors };
-              fs.writeFileSync("/tmp/F21_PILOT_VISUAL_VERIFICATION.json", JSON.stringify(report, null, 2) + "\\n");
+              fs.writeFileSync("/tmp/F21_PILOT_VISUAL_VERIFICATION.json", JSON.stringify(report, null, 2) + "\n");
               console.log("VISUAL_ACCEPTANCE_RESULT", JSON.stringify(report, null, 2));
               await page.screenshot({
                 path: "/tmp/F21_PILOT_VISUAL_VERIFICATION.png",
                 fullPage: false,
-                timeout: 120000,
+                timeout: 180000,
                 animations: "disabled",
                 caret: "hide"
               });
@@ -110,11 +183,17 @@ jobs:
                   result.scene_status !== "GEOMETRIA ORIGINAL CARREGADA" ||
                   numeric(result.packages) !== 4 ||
                   result.layer_controls !== 14 ||
+                  result.building_layers !== 4 ||
+                  result.topography_layers !== 10 ||
+                  result.elevated_topography_layers !== 4 ||
+                  result.planimetric_2d_layers !== 6 ||
+                  result.planimetric_2d_checked !== 0 ||
                   numeric(result.mesh_entities) !== 54411 ||
                   numeric(result.triangles) !== 1843328 ||
                   numeric(result.line_segments) !== 2820592 ||
                   result.canvas_width <= 0 || result.canvas_height <= 0 ||
-                  !result.webgl_context) {
+                  !result.webgl_context ||
+                  errors.length !== 0) {
                 throw new Error("F21 runtime visual acceptance criteria not met.");
               }
             } finally {
@@ -123,6 +202,16 @@ jobs:
           })().catch(e => { console.error(e); process.exit(1); });
           JS
           node /tmp/f21-visual/verify.cjs
+
+      - name: Upload executable F21 pilot runtime
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ThreeJS-PILOT-RUNTIME
+          path: runtime/f21-pilot/dist/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
 
       - name: Upload visual verification evidence
         if: always()
