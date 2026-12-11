@@ -1,4 +1,4 @@
-name: F21 ICGC original LAZ integrity and custody
+name: F21 ICGC original LAZ full download and integrity
 on:
   push:
     branches:
@@ -7,21 +7,11 @@ on:
       - ".github/workflows/f21-icgc-laz-integrity.yml"
 permissions:
   contents: read
-  actions: read
 jobs:
   verify-laz:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 180
     steps:
-      - name: Download original proxy-relayed LAZ files
-        uses: actions/download-artifact@v4
-        with:
-          name: F21-ICGC-proxy-LAZ-range-probe
-          run-id: 48782811877
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          path: probe
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -30,25 +20,70 @@ jobs:
       - name: Install LAZ reader
         run: python -m pip install --no-cache-dir "laspy[lazrs]"
 
-      - name: Read every point and verify full LAZ payloads
+      - name: Check official proxy response headers
         run: |
+          set +e
           mkdir -p report originals
+          url="https://proxy.icgc.cat/proxy/proxy_icgc.cgi?url=https://datacloud.icgc.cat/datacloud/lidar-territorial/laz_unzip/full10km4258/lidar-territorial-v3r1-full1km429580-2021-2023.laz"
+          curl -4 -sS -I -L --connect-timeout 30 --max-time 90 -D report/429580-head.headers -o /dev/null "$url"
+          echo "HEAD_EXIT=$?"
+          cat report/429580-head.headers || true
+          df -h .
+
+      - name: Download all four original ICGC LAZ tiles
+        timeout-minutes: 150
+        run: |
+          set -euo pipefail
+          fetch_tile() {
+            local tile="$1"
+            local block="$2"
+            local name="lidar-territorial-v3r1-full1km${tile}-2021-2023.laz"
+            local url="https://proxy.icgc.cat/proxy/proxy_icgc.cgi?url=https://datacloud.icgc.cat/datacloud/lidar-territorial/laz_unzip/full10km${block}/${name}"
+            echo "DOWNLOAD_TILE=${tile}"
+            echo "SOURCE_URL=${url}"
+            curl -4 --fail --location --silent --show-error \
+              --connect-timeout 60 --max-time 2400 \
+              --dump-header "report/${tile}.headers" \
+              --output "originals/${name}.part" \
+              --write-out "TILE=${tile} HTTP=%{http_code} TYPE=%{content_type} BYTES=%{size_download} TOTAL=%{time_total} SPEED=%{speed_download}\\n" \
+              "${url}"
+            local size
+            size="$(stat -c %s "originals/${name}.part")"
+            echo "TILE_BYTES=${tile} ${size}"
+            if [ "$size" -lt 100000000 ]; then
+              echo "Refusing suspiciously short LAZ payload for ${tile}."
+              exit 2
+            fi
+            mv "originals/${name}.part" "originals/${name}"
+            sha256sum "originals/${name}" | tee -a report/SHA256SUMS.txt
+          }
+          fetch_tile 429580 4258
+          fetch_tile 429581 4258
+          fetch_tile 430580 4358
+          fetch_tile 430581 4358
+
+      - name: Decode every point and verify original tile bounds
+        run: |
+          set -euo pipefail
           python - <<'PY'
-          import hashlib, json, os, pathlib, shutil, sys
+          import hashlib, json, pathlib, sys
           import laspy
           import numpy as np
-          root=pathlib.Path("probe")
-          ids=["429580","429581","430580","430581"]
-          expected={
-            "429580":"lidar-territorial-v3r1-full1km429580-2021-2023.laz",
-            "429581":"lidar-territorial-v3r1-full1km429581-2021-2023.laz",
-            "430580":"lidar-territorial-v3r1-full1km430580-2021-2023.laz",
-            "430581":"lidar-territorial-v3r1-full1km430581-2021-2023.laz",
+          tiles = {
+            "429580": (429000.0, 4580000.0, 430000.0, 4581000.0),
+            "429581": (429000.0, 4581000.0, 430000.0, 4582000.0),
+            "430580": (430000.0, 4580000.0, 431000.0, 4581000.0),
+            "430581": (430000.0, 4581000.0, 431000.0, 4582000.0),
           }
-          result={"source":"ICGC LiDAR Territorial v3r1 2021-2023","tiles":[],"complete":True}
-          for tile in ids:
-              path=root/f"{tile}.range"
-              item={"tile":tile,"path":str(path),"file_bytes":path.stat().st_size if path.exists() else 0}
+          report={"source":"ICGC LiDAR Territorial v3r1 2021-2023","crs":"EPSG:25831","tiles":[],"complete":True}
+          for tile, (xmin,ymin,xmax,ymax) in tiles.items():
+              path=next(pathlib.Path("originals").glob(f"*{tile}-2021-2023.laz"))
+              item={"tile":tile,"filename":path.name,"file_bytes":path.stat().st_size}
+              digest=hashlib.sha256()
+              with path.open("rb") as stream:
+                  for block in iter(lambda:stream.read(8*1024*1024),b""):
+                      digest.update(block)
+              item["sha256"]=digest.hexdigest()
               try:
                   with laspy.open(path) as reader:
                       h=reader.header
@@ -59,46 +94,38 @@ jobs:
                         "header_point_count":int(h.point_count),
                         "system_identifier":str(h.system_identifier).strip(),
                         "generating_software":str(h.generating_software).strip(),
-                        "header_bounds":{"min":[float(h.mins[0]),float(h.mins[1]),float(h.mins[2])],"max":[float(h.maxs[0]),float(h.maxs[1]),float(h.maxs[2])]},
+                        "header_bounds":{"min":[float(v) for v in h.mins],"max":[float(v) for v in h.maxs]},
                       })
                       count=0
-                      class_counts={}
+                      classes={}
                       mins=[float("inf")]*3
                       maxs=[float("-inf")]*3
                       for points in reader.chunk_iterator(1000000):
-                          n=len(points); count+=n
+                          n=len(points)
+                          count+=n
                           cls=np.asarray(points.classification,dtype=np.uint8)
-                          bc=np.bincount(cls,minlength=256)
-                          for k,v in enumerate(bc):
-                              if v: class_counts[str(k)]=class_counts.get(str(k),0)+int(v)
+                          for k,v in enumerate(np.bincount(cls,minlength=256)):
+                              if v: classes[str(k)]=classes.get(str(k),0)+int(v)
                           for axis,values in enumerate((points.x,points.y,points.z)):
                               if n:
                                   mins[axis]=min(mins[axis],float(np.min(values)))
                                   maxs[axis]=max(maxs[axis],float(np.max(values)))
                       item["decoded_point_count"]=count
-                      item["classification_counts"]=class_counts
+                      item["classification_counts"]=classes
                       item["decoded_bounds"]={"min":mins,"max":maxs}
-                      item["complete"]=count==int(h.point_count)
-                  if item["complete"]:
-                      out=pathlib.Path("originals")/expected[tile]
-                      shutil.copy2(path,out)
-                      item["sha256"]=hashlib.sha256(out.read_bytes()).hexdigest()
-                      item["custody_path"]=str(out)
-                  else:
-                      result["complete"]=False
+                      xy_ok=(mins[0]>=xmin-0.01 and maxs[0]<=xmax+0.01 and mins[1]>=ymin-0.01 and maxs[1]<=ymax+0.01)
+                      item["decoded_xy_bounds_match_tile"]=xy_ok
+                      item["complete"]=count==int(h.point_count) and xy_ok and count>0
               except Exception as e:
                   item["complete"]=False
                   item["error"]=repr(e)
-                  result["complete"]=False
-              result["tiles"].append(item)
+              if not item["complete"]:
+                  report["complete"]=False
+              report["tiles"].append(item)
               print(json.dumps(item,ensure_ascii=False))
-          pathlib.Path("report/F21_ICGC_LAZ_INTEGRITY.json").write_text(json.dumps(result,indent=2,ensure_ascii=False)+"\n")
-          manifest=[]
-          for p in sorted(pathlib.Path("originals").glob("*.laz")):
-              manifest.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}")
-          pathlib.Path("report/SHA256SUMS.txt").write_text("\n".join(manifest)+("\n" if manifest else ""))
-          print("FINAL_COMPLETE",result["complete"])
-          if not result["complete"] or len(manifest)!=4:
+          pathlib.Path("report/F21_ICGC_LAZ_INTEGRITY.json").write_text(json.dumps(report,indent=2,ensure_ascii=False)+"\\n")
+          print("FINAL_COMPLETE",report["complete"])
+          if not report["complete"] or len(report["tiles"])!=4:
               sys.exit(2)
           PY
 
@@ -108,18 +135,20 @@ jobs:
         with:
           name: F21-ICGC-LAZ-ORIGINALS-VERIFIED-2021-2023
           path: |
-            originals/
-            report/
+            originals/*.laz
+            report/F21_ICGC_LAZ_INTEGRITY.json
+            report/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 90
           compression-level: 0
 
-      - name: Upload LAZ integrity diagnostics
+      - name: Upload download diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: F21-ICGC-LAZ-INTEGRITY-REPORT
-          path: report/
+          name: F21-ICGC-LAZ-DOWNLOAD-DIAGNOSTICS
+          path: |
+            report/
           if-no-files-found: warn
-          retention-days: 90
+          retention-days: 30
           compression-level: 0
