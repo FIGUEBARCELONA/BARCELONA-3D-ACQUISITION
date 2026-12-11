@@ -101,6 +101,7 @@ function addLayerControl(label, object, countText, checked = true) {
   const checkbox = document.createElement("input");
   checkbox.type = "checkbox";
   checkbox.checked = checked;
+  object.visible = checked;
   checkbox.addEventListener("change", () => { object.visible = checkbox.checked; });
   const title = document.createElement("span");
   title.textContent = label;
