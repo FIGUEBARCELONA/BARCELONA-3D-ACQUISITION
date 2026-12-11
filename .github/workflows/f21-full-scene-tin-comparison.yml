@@ -1,0 +1,133 @@
+name: F21 full-scene TIN 5m vs 8m geometric comparison
+on:
+  push:
+    branches:
+      - work/f21-full-scene-integration-20261211
+    paths:
+      - ".github/workflows/f21-full-scene-tin-comparison.yml"
+      - "scripts/f21/compare_full_scene_tin_5m_8m.py"
+      - "scripts/f21/build_full_scene_terrain.py"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare-identical-source-builds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Checkout isolated F21 work branch
+        uses: actions/checkout@v4
+        with:
+          ref: work/f21-full-scene-integration-20261211
+      - name: Download verified four-cell original LAZ package
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ICGC-LAZ-ORIGINALS-VERIFIED-2021-2023
+          run-id: 48787063062
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: source/laz_originals
+      - name: Download verified eight-cell LAZ extension and twelve-cell manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ICGC-LAZ-ADDITIONAL-8-TILES-VERIFIED-2021-2023
+          run-id: 48815077971
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: source/laz_additional
+      - name: Download original municipal geometry and building mesh buffers
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ThreeJS-geometry-final-20261211
+          run-id: 48784219200
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: work/runtime
+      - name: Resolve verified full-scene orthophoto artifact
+        id: ortho
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          meta="$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/16537177746")"
+          jq -e '.expired == false' <<<"$meta" >/dev/null
+          echo "run_id=$(jq -r '.workflow_run.id' <<<"$meta")" >> "$GITHUB_OUTPUT"
+          echo "name=$(jq -r '.name' <<<"$meta")" >> "$GITHUB_OUTPUT"
+      - name: Download original full-scene ICGC orthophoto runtime source
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.ortho.outputs.name }}
+          run-id: ${{ steps.ortho.outputs.run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: source/ortho_full_scene
+      - name: Acquire official Barcelona neighborhood boundary dataset
+        run: |
+          set -euo pipefail
+          mkdir -p source/barris
+          curl --fail --location --retry 4 --retry-all-errors \
+            --user-agent "F21-official-neighborhood-surface-comparison/1.0" \
+            "https://opendata-ajuntament.barcelona.cat/data/dataset/808daafa-d9ce-48c0-925a-fa5afdb1ed41/resource/75197dfe-0306-4c5e-9643-34948af07fb6/download" \
+            -o source/barris/BarcelonaCiutat_Barris.json
+          test -s source/barris/BarcelonaCiutat_Barris.json
+      - name: Set up Python 3.12 and pinned geospatial stack
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned geospatial dependencies
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir \
+            laspy==2.6.1 lazrs==0.7.0 numpy==2.1.3 pyproj==3.7.0 \
+            scipy==1.15.2 Pillow==11.1.0 shapely==2.0.7 rasterio==1.4.3
+      - name: Verify the identical twelve-cell LAZ source set before either build
+        run: |
+          set -euo pipefail
+          manifest="$(find source/laz_additional -name F21_ICGC_LAZ_FULL_SCENE_COVERAGE_MANIFEST.json -print -quit)"
+          test -n "$manifest"
+          python - "$manifest" <<'PY'
+          import json,sys
+          m=json.load(open(sys.argv[1]))
+          assert m.get("status")=="COMPLETE" and m.get("complete") is True
+          assert m.get("required_tile_count")==12 and len(m.get("tiles",[]))==12
+          assert all(t.get("complete") is True and t.get("crs_epsg_from_las")==25831 for t in m["tiles"])
+          print("IDENTICAL_SOURCE_SET_READY",json.dumps({"tiles":len(m["tiles"]),"decoded_points":m["total_decoded_points"],"scene_bounds":m["geometry_scene_bounds"]}))
+          PY
+      - name: Build and compare 5 m and 8 m TINs from the same original LAZ data
+        timeout-minutes: 210
+        run: |
+          set -euo pipefail
+          manifest="$(find source/laz_additional -name F21_ICGC_LAZ_FULL_SCENE_COVERAGE_MANIFEST.json -print -quit)"
+          python scripts/f21/compare_full_scene_tin_5m_8m.py \
+            --root output/F21_TIN_COMPARISON \
+            --geometry work/runtime/reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json \
+            --coverage "$manifest" \
+            --old-laz source/laz_originals \
+            --new-laz source/laz_additional \
+            --ortho source/ortho_full_scene \
+            --builder scripts/f21/build_full_scene_terrain.py \
+            --barris source/barris/BarcelonaCiutat_Barris.json \
+            --report output/F21_TIN_COMPARISON/F21_TIN_5M_VS_8M_REPORT.json
+      - name: Validate report completeness and equal source identities
+        run: |
+          python - <<'PY'
+          import json
+          p="output/F21_TIN_COMPARISON/F21_TIN_5M_VS_8M_REPORT.json"
+          r=json.load(open(p))
+          assert r["status"]=="COMPLETE"
+          assert len(r["input_identity"]["laz_tiles"])==12
+          assert set(r["variants"]["5m"]["per_barrio"])=={"01","08","09","10"}
+          assert set(r["variants"]["8m"]["per_barrio"])=={"01","08","09","10"}
+          for v in ("5m","8m"):
+              assert r["variants"][v]["triangulation_rejections"]["accepted_triangles"]==r["variants"][v]["triangles"]
+              assert r["variants"][v]["memory_and_size"]["peak_process_rss_kib"] is not None
+          print("F21_TIN_COMPARISON_REPORT_VALID",json.dumps(r["comparison"],ensure_ascii=False))
+          PY
+      - name: Upload full comparative report, both TIN candidates and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-TIN-COMPARISON-5M-VS-8M-20261211
+          path: output/F21_TIN_COMPARISON/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
