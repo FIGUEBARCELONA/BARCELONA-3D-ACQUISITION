@@ -74,9 +74,9 @@ jobs:
               if result.returncode==0 and target.exists():
                   fetched.append({"url":url,"file":target.name,"bytes":target.stat().st_size})
           patterns=[
-              r"https?://[^\\s\\"'<>]+",
-              r"/api/[^\\s\\"'<>]+",
-              r"[^\\s\\"'<>]*(?:download|geotiff|fmevt|elevation)[^\\s\\"'<>]*"
+              r'''https?://[^\s"'<>]+''',
+              r'''/api/[^\s"'<>]+''',
+              r'''[^\s"'<>]*(?:download|geotiff|fmevt|elevation)[^\s"'<>]*'''
           ]
           matches=set()
           for item in fetched:
