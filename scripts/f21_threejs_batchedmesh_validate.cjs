@@ -30,11 +30,15 @@ function unionBox(target, source) {
 }
 function main() {
   const report = JSON.parse(fs.readFileSync(REPORT_PATH, "utf8"));
+  const pilotScene = report.pilot_scene;
+  if (!pilotScene || !Array.isArray(pilotScene.origin_float64) || !pilotScene.world_bounds) throw new Error("Missing shared F21 pilot scene origin and bounds.");
+  const pilotOrigin = pilotScene.origin_float64;
   const validation = {
     generated_utc: new Date().toISOString(),
     three_version: "0.182.0",
     three_revision: THREE.REVISION,
     buildings: [],
+    topography_lines: [],
   };
 
   for (const entry of report.building_meshes || []) {
@@ -95,6 +99,13 @@ function main() {
       }
 
       const sceneOrigin = meta.geospatial.scene_origin_float64;
+      const metaPilotOrigin = meta.geospatial.pilot_scene_origin_float64;
+      const barrioTranslation = meta.geospatial.barrio_scene_translation_relative_to_pilot_scene_origin;
+      if (!Array.isArray(metaPilotOrigin) || !Array.isArray(barrioTranslation)) throw new Error("Missing shared pilot scene translation in building metadata.");
+      for (let axis = 0; axis < 3; axis++) {
+        assertClose(metaPilotOrigin[axis], pilotOrigin[axis], 1e-8, "Shared pilot origin");
+        assertClose(sceneOrigin[axis] - pilotOrigin[axis], barrioTranslation[axis], 1e-8, "Barrio-to-pilot transform");
+      }
       const activeItems = items.filter(x => Number.isInteger(x.vertex_count) && x.vertex_count > 0);
       let expectedStart = 0;
       let itemFaces = 0;
@@ -123,11 +134,13 @@ function main() {
         if (item.float32_collapsed_triangle_count !== 0) throw new Error("A source entity contains Float32-collapsed triangles.");
         const origin = item.entity_origin_float64;
         const translation = item.entity_origin_relative_to_scene_origin;
-        if (!Array.isArray(origin) || !Array.isArray(translation) || origin.length !== 3 || translation.length !== 3) {
+        const pilotTranslation = item.entity_origin_relative_to_pilot_scene_origin;
+        if (!Array.isArray(origin) || !Array.isArray(translation) || !Array.isArray(pilotTranslation) || origin.length !== 3 || translation.length !== 3 || pilotTranslation.length !== 3) {
           throw new Error("Missing per-entity floating-origin transform.");
         }
         for (let axis = 0; axis < 3; axis++) {
           assertClose(origin[axis] - sceneOrigin[axis], translation[axis], 1e-8, "Entity translation " + item.handle);
+          assertClose(origin[axis] - pilotOrigin[axis], pilotTranslation[axis], 1e-8, "Entity-to-pilot translation " + item.handle);
         }
         expectedStart += item.vertex_count;
         itemFaces += item.face_count;
@@ -226,6 +239,9 @@ function main() {
         assertClose(batchedMesh.boundingBox.min.toArray()[axis], expectedLocalBounds.min.toArray()[axis], 0.001, "BatchedMesh minimum bound");
         assertClose(batchedMesh.boundingBox.max.toArray()[axis], expectedLocalBounds.max.toArray()[axis], 0.001, "BatchedMesh maximum bound");
       }
+      batchedMesh.position.fromArray(barrioTranslation);
+      batchedMesh.updateMatrix();
+      const pilotLocalBounds = batchedMesh.boundingBox.clone().applyMatrix4(batchedMesh.matrix);
       const sourceBounds = meta.geospatial.world_bounds;
       for (let axis = 0; axis < 3; axis++) {
         const sourceMinLocal = sourceBounds.min[axis] - sceneOrigin[axis];
@@ -233,6 +249,12 @@ function main() {
         if (batchedMesh.boundingBox.min.toArray()[axis] < sourceMinLocal - 0.002 ||
             batchedMesh.boundingBox.max.toArray()[axis] > sourceMaxLocal + 0.002) {
           throw new Error("BatchedMesh bounds exceed original source WCS bounds.");
+        }
+        const pilotSourceMin = sourceBounds.min[axis] - pilotOrigin[axis];
+        const pilotSourceMax = sourceBounds.max[axis] - pilotOrigin[axis];
+        if (pilotLocalBounds.min.toArray()[axis] < pilotSourceMin - 0.002 ||
+            pilotLocalBounds.max.toArray()[axis] > pilotSourceMax + 0.002) {
+          throw new Error("Pilot-transformed BatchedMesh bounds exceed original source WCS bounds.");
         }
       }
 
@@ -253,12 +275,15 @@ function main() {
       result.max_normal_length = maxNormalLength;
       result.min_normal_alignment = minNormalAlignment;
       result.scene_origin_float64 = sceneOrigin;
+      result.pilot_scene_origin_float64 = pilotOrigin;
+      result.barrio_translation_relative_to_pilot_scene_origin = barrioTranslation;
       result.scene_local_bounds = {
         min: batchedMesh.boundingBox.min.toArray(),
         max: batchedMesh.boundingBox.max.toArray(),
         sphere_center: batchedMesh.boundingSphere.center.toArray(),
         sphere_radius: batchedMesh.boundingSphere.radius,
       };
+      result.pilot_local_bounds = { min: pilotLocalBounds.min.toArray(), max: pilotLocalBounds.max.toArray() };
       result.float32_error_bound_m = meta.geospatial.float32_error_bound_m;
       result.material_side = "DoubleSide";
       entry.threejs_validation = result;
@@ -279,6 +304,84 @@ function main() {
     validation.buildings.push(result);
   }
 
+  for (const lineEntry of report.topography_lines || []) {
+    const lineResult = { label: lineEntry.label, status: "PENDING" };
+    let lineGeometry = null;
+    let lineMaterial = null;
+    try {
+      if (lineEntry.status !== "THREEJS_LINES_READY") throw new Error("Topography source package is not ready.");
+      const geometryReport = lineEntry.geometry;
+      const geoBounds = geometryReport.geospatial_bounds;
+      const originRelative = geoBounds.origin_relative_to_pilot_scene_origin;
+      if (!Array.isArray(originRelative) || originRelative.length !== 3) throw new Error("Missing topography origin relative to shared pilot scene.");
+      for (let axis = 0; axis < 3; axis++) {
+        assertClose(geoBounds.origin[axis] - pilotOrigin[axis], originRelative[axis], 1e-8, "Topography origin transform");
+      }
+      const segmentInfo = geometryReport.buffers.segments;
+      const segmentPath = path.resolve(segmentInfo.path);
+      if (!fs.existsSync(segmentPath)) throw new Error("Topography segment buffer is missing: " + segmentInfo.path);
+      if (sha256File(segmentPath) !== segmentInfo.sha256) throw new Error("Topography segment buffer SHA-256 mismatch.");
+      const segments = typedFloat32(segmentPath);
+      if (segments.length === 0 || segments.length % 6 !== 0) throw new Error("Topography segment buffer is not a valid xyz endpoint list.");
+      if (segments.length !== geometryReport.endpoint_count * 3 || segments.length / 6 !== geometryReport.line_segment_count) {
+        throw new Error("Topography segment counts do not reconcile with the source geometry report.");
+      }
+      finiteArray(segments, "topography segments");
+
+      const geometry = new THREE.BufferGeometry();
+      lineGeometry = geometry;
+      geometry.setAttribute("position", new THREE.BufferAttribute(segments, 3));
+      const colorInfo = geometryReport.buffers.colors;
+      if (colorInfo) {
+        const colorPath = path.resolve(colorInfo.path);
+        if (!fs.existsSync(colorPath)) throw new Error("Topography color buffer is missing: " + colorInfo.path);
+        if (sha256File(colorPath) !== colorInfo.sha256) throw new Error("Topography color buffer SHA-256 mismatch.");
+        const colorBuffer = fs.readFileSync(colorPath);
+        const colors = new Uint8Array(colorBuffer.buffer, colorBuffer.byteOffset, colorBuffer.byteLength);
+        if (colors.length !== segments.length) throw new Error("Topography color and position component counts differ.");
+        geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3, true));
+      }
+      geometry.computeBoundingBox();
+      geometry.computeBoundingSphere();
+      lineMaterial = new THREE.LineBasicMaterial({ vertexColors: Boolean(colorInfo) });
+      const line = new THREE.LineSegments(geometry, lineMaterial);
+      if (!line.isLineSegments) throw new Error("Three.js object is not a LineSegments instance.");
+      line.position.fromArray(originRelative);
+      line.updateMatrix();
+
+      const transformedBounds = geometry.boundingBox.clone().applyMatrix4(line.matrix);
+      const worldMin = geoBounds.world_min;
+      const worldMax = geoBounds.world_max;
+      const tolerance = 0.002;
+      for (let axis = 0; axis < 3; axis++) {
+        const expectedMin = worldMin[axis] - pilotOrigin[axis];
+        const expectedMax = worldMax[axis] - pilotOrigin[axis];
+        if (transformedBounds.min.toArray()[axis] < expectedMin - tolerance ||
+            transformedBounds.max.toArray()[axis] > expectedMax + tolerance) {
+          throw new Error("Three.js LineSegments bounds exceed original DGN WCS bounds.");
+        }
+      }
+      lineResult.status = "THREEJS_LINESEGMENTS_VALID";
+      lineResult.object_type = line.type;
+      lineResult.source_entities = lineEntry.stats.entities;
+      lineResult.segment_count = geometryReport.line_segment_count;
+      lineResult.endpoint_count = geometryReport.endpoint_count;
+      lineResult.segment_sha256 = segmentInfo.sha256;
+      lineResult.color_sha256 = colorInfo ? colorInfo.sha256 : null;
+      lineResult.origin_relative_to_pilot_scene_origin = originRelative;
+      lineResult.pilot_local_bounds = { min: transformedBounds.min.toArray(), max: transformedBounds.max.toArray() };
+      lineGeometry.dispose();
+      lineMaterial.dispose();
+    } catch (error) {
+      lineResult.status = "FAILED";
+      lineResult.error = String(error && error.stack || error);
+    } finally {
+      if (lineGeometry) lineGeometry.dispose();
+      if (lineMaterial) lineMaterial.dispose();
+    }
+    validation.topography_lines.push(lineResult);
+  }
+
   const readyBuildings = (report.building_meshes || []).filter(x =>
     ["THREEJS_BATCHEDMESH_READY", "THREEJS_BATCHEDMESH_READY_WITH_ZERO_AREA_FACES_OMITTED"].includes(x.status)
   ).length;
@@ -288,7 +391,7 @@ function main() {
   const collapsedTriangles = (report.building_meshes || []).reduce((n, x) =>
     n + (x.threejs_validation?.float32_collapsed_triangles || 0), 0
   );
-  const readyLines = (report.topography_lines || []).filter(x => x.status === "THREEJS_LINES_READY").length;
+  const readyLines = validation.topography_lines.filter(x => x.status === "THREEJS_LINESEGMENTS_VALID").length;
   const bufferCount = (report.building_meshes || []).reduce((n, x) => n + Object.keys(x.buffers || {}).length, 0)
     + (report.topography_lines || []).reduce((n, x) => n + Object.keys(x.geometry?.buffers || {}).length, 0);
 
@@ -296,6 +399,7 @@ function main() {
     building_packages_expected: 4,
     building_packages_threejs_batchedmesh_ready: readyBuildings,
     building_mesh_entities_batched: validation.buildings.reduce((n, x) => n + (x.batched_instance_count || 0), 0),
+    pilot_scene_origin_float64: pilotOrigin,
     zero_area_source_faces_omitted: zeroAreaFacesOmitted,
     float32_collapsed_triangles: collapsedTriangles,
     topography_dgn_expected: 10,
@@ -306,6 +410,7 @@ function main() {
   };
   report.status = readyBuildings === 4 && readyLines === 10 && collapsedTriangles === 0 ? "COMPLETE" : "PARTIAL";
   validation.summary = report.summary;
+  validation.pilot_scene = report.pilot_scene;
   validation.status = report.status;
   fs.writeFileSync(REPORT_PATH, JSON.stringify(report, null, 2) + "\n");
   fs.writeFileSync(path.join(REPORT_DIR, "F21_THREEJS_BATCHEDMESH_VALIDATION.json"), JSON.stringify(validation, null, 2) + "\n");
