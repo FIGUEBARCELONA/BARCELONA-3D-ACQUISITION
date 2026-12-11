@@ -1,4 +1,4 @@
-name: F21 ICGC network route probe
+name: F21 ICGC network and raster service probe
 on:
   push:
     branches:
@@ -10,23 +10,58 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 8
     steps:
-      - name: Compare IPv4, IPv6 and HTTP routes to ICGC distribution hosts
+      - name: Probe direct LiDAR distribution routes
         run: |
           set +e
           urls=(
             "https://datacloud.icgc.cat/datacloud/lidar-territorial/laz_unzip/full10km4358/lidar-territorial-v3r1-full1km430580-2021-2023.laz"
             "https://datacloud.ide.cat/metadades/lidar-territorial-metadades.zip"
             "https://datacloud.ide.cat/metadades/orto-local-v2r0-metadades.gpkg"
-            "https://geoserveis.icgc.cat/servei/catalunya/orto-local/wms?service=WMS&request=GetCapabilities"
-            "http://datacloud.icgc.cat/datacloud/lidar-territorial/laz_unzip/full10km4358/lidar-territorial-v3r1-full1km430580-2021-2023.laz"
           )
           for url in "${urls[@]}"; do
-            echo "URL=$url"
-            for family in -4 -6; do
-              echo "FAMILY=$family"
-              curl "$family" -IL --connect-timeout 8 --max-time 20 --silent --show-error -o /dev/null -w "HTTP=%{http_code} TYPE=%{content_type} LENGTH=%{size_download} EFFECTIVE=%{url_effective} TOTAL=%{time_total}\n" "$url"
-              echo "CURL_EXIT=$?"
-            done
+            echo "DIRECT_URL=$url"
+            curl -4 -L --connect-timeout 8 --max-time 25 --range 0-1023 --silent --show-error -o /tmp/direct_probe.bin -w "HTTP=%{http_code} TYPE=%{content_type} BYTES=%{size_download} EFFECTIVE=%{url_effective} TOTAL=%{time_total}\\n" "$url"
+            echo "CURL_EXIT=$?"
+            if [ -f /tmp/direct_probe.bin ]; then file /tmp/direct_probe.bin; wc -c /tmp/direct_probe.bin; rm -f /tmp/direct_probe.bin; fi
+          done
+
+      - name: Retrieve official WMS capabilities and test raster exports
+        run: |
+          set +e
+          mkdir -p /tmp/icgc-raster-probe
+          curl -4 -L --connect-timeout 10 --max-time 60 --silent --show-error \
+            "https://geoserveis.icgc.cat/servei/catalunya/orto-local/wms?service=WMS&request=GetCapabilities&version=1.1.1" \
+            -D /tmp/icgc-raster-probe/ortho-capabilities.headers \
+            -o /tmp/icgc-raster-probe/ortho-capabilities.xml \
+            -w "ORTHO_CAPABILITIES HTTP=%{http_code} TYPE=%{content_type} BYTES=%{size_download} TOTAL=%{time_total}\\n"
+          echo "ORTHO_CAPABILITIES_EXIT=$?"
+          curl -4 -L --connect-timeout 10 --max-time 60 --silent --show-error \
+            "https://geoserveis.icgc.cat/servei/catalunya/elevacions-territorial/wms?service=WMS&request=GetCapabilities&version=1.1.1" \
+            -D /tmp/icgc-raster-probe/elevation-capabilities.headers \
+            -o /tmp/icgc-raster-probe/elevation-capabilities.xml \
+            -w "ELEVATION_CAPABILITIES HTTP=%{http_code} TYPE=%{content_type} BYTES=%{size_download} TOTAL=%{time_total}\\n"
+          echo "ELEVATION_CAPABILITIES_EXIT=$?"
+
+          bbox="429589.59657332767,4580784.473179082,430477.97575666854,4581852.874554151"
+          curl -4 -L --connect-timeout 10 --max-time 120 --silent --show-error \
+            "https://geoserveis.icgc.cat/servei/catalunya/orto-local/wms?service=WMS&request=GetMap&version=1.1.1&layers=orto-local-rgb-vigents&styles=&format=image/png&transparent=true&srs=EPSG:25831&bbox=$bbox&width=1024&height=1024" \
+            -D /tmp/icgc-raster-probe/ortho-map.headers \
+            -o /tmp/icgc-raster-probe/ortho-map.png \
+            -w "ORTHO_GETMAP HTTP=%{http_code} TYPE=%{content_type} BYTES=%{size_download} TOTAL=%{time_total}\\n"
+          echo "ORTHO_GETMAP_EXIT=$?"
+
+          curl -4 -L --connect-timeout 10 --max-time 120 --silent --show-error \
+            "https://geoserveis.icgc.cat/servei/catalunya/elevacions-territorial/wms?service=WMS&request=GetMap&version=1.1.1&layers=model-elevacions-terreny-amb-lidar-25cm-2022&styles=&format=image/tiff&transparent=false&srs=EPSG:25831&bbox=$bbox&width=1024&height=1024" \
+            -D /tmp/icgc-raster-probe/dtm-map.headers \
+            -o /tmp/icgc-raster-probe/dtm-map.tif \
+            -w "DTM_GETMAP HTTP=%{http_code} TYPE=%{content_type} BYTES=%{size_download} TOTAL=%{time_total}\\n"
+          echo "DTM_GETMAP_EXIT=$?"
+
+          for path in /tmp/icgc-raster-probe/*; do
+            echo "FILE=$path"
+            file "$path"
+            wc -c "$path"
+            head -c 120 "$path" | strings
           done
