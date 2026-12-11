@@ -141,7 +141,7 @@ function main() {
       }
       if (itemDegenerate !== meta.exported_geometry.degenerate_faces) throw new Error("Per-entity zero-area source face count does not reconcile.");
 
-      const material = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 1, metalness: 0 });
+      material = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, roughness: 1, metalness: 0 });
       batchedMesh = new THREE.BatchedMesh(
         activeItems.length,
         positions.length / 3,
@@ -272,7 +272,6 @@ function main() {
     } finally {
       if (batchedMesh) {
         batchedMesh.dispose();
-        batchedMesh.geometry.dispose();
       }
       if (material) material.dispose();
     }
