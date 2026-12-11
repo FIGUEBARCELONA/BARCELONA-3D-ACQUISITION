@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Precision contract: entity-local Float32 geometry plus orthonormal per-triangle fallback for thin source faces.
 from __future__ import annotations
 
 import array
