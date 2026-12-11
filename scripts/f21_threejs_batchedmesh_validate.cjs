@@ -212,6 +212,7 @@ function main() {
         geometry.dispose();
       }
 
+      if (minNormalLength < 0.999 || maxNormalLength > 1.001) throw new Error("Stored flat-shaded normals are not unit length within tolerance.");
       batchedMesh.computeBoundingBox();
       batchedMesh.computeBoundingSphere();
       if (!batchedMesh.isBatchedMesh) throw new Error("Three.js object is not a BatchedMesh.");
