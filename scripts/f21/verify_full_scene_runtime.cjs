@@ -57,7 +57,7 @@ function pixelDifference(pathA, pathB) {
     await page.waitForFunction(() => {
       const state = document.querySelector("#runtime-state")?.textContent?.trim();
       return state === "VALIDAT" || state === "ERROR";
-    }, { timeout: 600000 });
+    }, null, { timeout: 600000 });
 
     const result = await page.evaluate(() => {
       const value = selector => document.querySelector(selector)?.textContent?.trim() || null;
