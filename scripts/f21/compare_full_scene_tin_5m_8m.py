@@ -190,9 +190,12 @@ for pkg in geom_report["building_meshes"]:
 
 for tag,v in variants.items():
     m=v["manifest"]; out=v["out"]; terrain=np.zeros(shape2,dtype="uint8"); triangle_area=0.0; tri_count=0
+    seam_profiles={}; tile_bounds={}; scene_origin=np.asarray(m["scene_origin_wcs"],dtype=np.float64)
     for tile in m["terrain"]["mesh_tiles"]:
-        pos=np.fromfile(out/tile["positions_file"],dtype="<f4").reshape(-1,3); idx=np.fromfile(out/tile["indices_file"],dtype="<u4").reshape(-1,3)
-        org=np.asarray(m["scene_origin_wcs"][:2]); p0=pos[idx[:,0],:2].astype(float)+org; p1=pos[idx[:,1],:2].astype(float)+org; p2=pos[idx[:,2],:2].astype(float)+org
+        pos=np.fromfile(out/tile["positions_file"],dtype="<f4").reshape(-1,3)
+        idx=np.fromfile(out/tile["indices_file"],dtype="<u4").reshape(-1,3)
+        tri_xyz=pos[idx].astype(np.float64)+scene_origin
+        p0,p1,p2=tri_xyz[:,0,:2],tri_xyz[:,1,:2],tri_xyz[:,2,:2]
         cross=(p1[:,0]-p0[:,0])*(p2[:,1]-p0[:,1])-(p1[:,1]-p0[:,1])*(p2[:,0]-p0[:,0]); ar=np.abs(cross)*.5; valid=ar>.01
         triangle_area+=float(ar[valid].sum()); tri_count+=int(valid.sum()); polys=[]
         for i in np.flatnonzero(valid):
@@ -201,12 +204,36 @@ for tag,v in variants.items():
             if len(polys)>=8000:
                 terrain |= rasterize([(z,1) for z in polys],out_shape=shape2,transform=affine,dtype="uint8"); polys=[]
         if polys: terrain |= rasterize([(z,1) for z in polys],out_shape=shape2,transform=affine,dtype="uint8")
+        core=tile["core_bounds_epsg25831"]; tile_bounds[tile["id"]]=core
+        seam_profiles[tile["id"]]={
+            "left":line_profile_segments(tri_xyz,0,core["xmin"],core["ymin"],core["ymax"]),
+            "right":line_profile_segments(tri_xyz,0,core["xmax"],core["ymin"],core["ymax"]),
+            "bottom":line_profile_segments(tri_xyz,1,core["ymin"],core["xmin"],core["xmax"]),
+            "top":line_profile_segments(tri_xyz,1,core["ymax"],core["xmin"],core["xmax"]),
+        }
+    seam_comparisons=[]
+    tile_ids=list(tile_bounds)
+    for ida in tile_ids:
+        ba=tile_bounds[ida]
+        for idb in tile_ids:
+            if ida==idb: continue
+            bb=tile_bounds[idb]
+            if abs(ba["xmax"]-bb["xmin"])<=0.001:
+                lo=max(ba["ymin"],bb["ymin"]); hi=min(ba["ymax"],bb["ymax"])
+                if hi>lo:
+                    seam_comparisons.append({"orientation":"vertical","coordinate_epsg25831":ba["xmax"],"tile_a":ida,"tile_b":idb,"profile":compare_seam_profiles(seam_profiles[ida]["right"],seam_profiles[idb]["left"],lo,hi)})
+            if abs(ba["ymax"]-bb["ymin"])<=0.001:
+                lo=max(ba["xmin"],bb["xmin"]); hi=min(ba["xmax"],bb["xmax"])
+                if hi>lo:
+                    seam_comparisons.append({"orientation":"horizontal","coordinate_epsg25831":ba["ymax"],"tile_a":ida,"tile_b":idb,"profile":compare_seam_profiles(seam_profiles[ida]["top"],seam_profiles[idb]["bottom"],lo,hi)})
     per={}; seam={}
     xx=x0+(np.arange(w)+.5)*cell; yy=y1-(np.arange(h)+.5)*cell
     for code,b in bm.items():
         building=(building_masks[code]>0)&b; tin=(terrain>0)&b; open_ground=b&~building
         gap=open_ground&~tin; overlap=building&tin; covered=open_ground&tin
-        per[code]={"name":barrios[code]["name"],"official_polygon_area_m2":float(barrios[code]["geom"].area),"rasterized_barrio_area_m2":int(b.sum())*4,"building_footprint_area_m2":int(building.sum())*4,"open_ground_area_m2":int(open_ground.sum())*4,"valid_tin_area_inside_barrio_m2":int(tin.sum())*4,"tin_coverage_of_official_polygon_pct":100*int(tin.sum())*cell*cell/float(barrios[code]["geom"].area) if barrios[code]["geom"].area else None,"valid_tin_area_on_open_ground_m2":int(covered.sum())*4,"tin_coverage_of_open_ground_pct":100*covered.sum()/open_ground.sum() if open_ground.sum() else None,"tin_building_overlap_m2":int(overlap.sum())*4,"uncovered_open_ground_m2":int(gap.sum())*4,"uncovered_open_ground_pct":100*gap.sum()/open_ground.sum() if open_ground.sum() else None}
+        labels,gap_components=connected_components(gap,structure=np.ones((3,3),dtype=np.uint8))
+        gap_sizes=np.bincount(labels.ravel())[1:] if gap_components else np.empty(0,dtype=np.int64)
+        per[code]={"name":barrios[code]["name"],"official_polygon_area_m2":float(barrios[code]["geom"].area),"rasterized_barrio_area_m2":int(b.sum())*4,"building_footprint_area_m2":int(building.sum())*4,"open_ground_area_m2":int(open_ground.sum())*4,"valid_tin_area_inside_barrio_m2":int(tin.sum())*4,"tin_coverage_of_official_polygon_pct":100*int(tin.sum())*cell*cell/float(barrios[code]["geom"].area) if barrios[code]["geom"].area else None,"valid_tin_area_on_open_ground_m2":int(covered.sum())*4,"tin_coverage_of_open_ground_pct":100*covered.sum()/open_ground.sum() if open_ground.sum() else None,"tin_building_overlap_m2":int(overlap.sum())*4,"uncovered_open_ground_m2":int(gap.sum())*4,"uncovered_open_ground_pct":100*gap.sum()/open_ground.sum() if open_ground.sum() else None,"uncovered_gap_components_8_connected":int(gap_components),"largest_uncovered_gap_component_m2":int(gap_sizes.max())*4 if len(gap_sizes) else 0}
         bx0,by0,bx1,by1=barrios[code]["geom"].bounds; sx=np.zeros(w,bool); sy=np.zeros(h,bool)
         for x in range(math.floor(bx0/1000)*1000,math.ceil(bx1/1000)*1000+1,1000): sx|=np.abs(xx-x)<=cell
         for y in range(math.floor(by0/1000)*1000,math.ceil(by1/1000)*1000+1,1000): sy|=np.abs(yy-y)<=cell
@@ -214,7 +241,7 @@ for tag,v in variants.items():
         seam[code]={"uncovered_open_ground_within_2m_of_partition_gridline_m2":int(near.sum())*4,"interpretation":"seam-proximity indicator; a visual crack requires separate geometric inspection"}
     t=m["terrain"]; rej=t.get("triangulation_rejections",{})
     outbytes=sum((out / z[k]).stat().st_size for z in t["mesh_tiles"] for k in ("positions_file","indices_file"))
-    v["per_barrio"]=per; v["seam_proximity"]=seam; v["triangle_area_sum_all_partitions_m2"]=triangle_area; v["triangles_reconstructed"]=tri_count
+    v["per_barrio"]=per; v["seam_proximity"]=seam; v["partition_seam_continuity"]=seam_comparisons; v["triangle_area_sum_all_partitions_m2"]=triangle_area; v["triangles_reconstructed"]=tri_count
     v["memory_and_size"]={"peak_process_rss_kib":v["peak_rss_kib"],"mesh_binary_bytes":outbytes,"mesh_vertex_bytes":t["mesh_vertex_count_with_partition_duplicates"]*12,"mesh_index_bytes":t["triangle_count"]*12}
     v["triangulation_rejections"]=rej
     v["mesh_vertices"]=t["mesh_vertex_count_with_partition_duplicates"]; v["triangles"]=t["triangle_count"]; v["supported_triangle_area_m2"]=t["supported_triangle_area_m2"]; v["build_seconds"]=v["build_seconds"]
@@ -228,11 +255,11 @@ for key in ("mesh_vertices","triangles","supported_triangle_area_m2","build_seco
 report["comparison"]["per_barrio"]={}
 for code in sorted(wanted):
     report["comparison"]["per_barrio"][code]={}
-    for metric in ("valid_tin_area_inside_barrio_m2","tin_coverage_of_official_polygon_pct","tin_coverage_of_open_ground_pct","tin_building_overlap_m2","uncovered_open_ground_m2","uncovered_open_ground_pct"):
+    for metric in ("valid_tin_area_inside_barrio_m2","tin_coverage_of_official_polygon_pct","tin_coverage_of_open_ground_pct","tin_building_overlap_m2","uncovered_open_ground_m2","uncovered_open_ground_pct","uncovered_gap_components_8_connected","largest_uncovered_gap_component_m2"):
         x=variants["5m"]["per_barrio"][code][metric]; y=variants["8m"]["per_barrio"][code][metric]
         report["comparison"]["per_barrio"][code][metric]={"5m":x,"8m":y,"delta_8m_minus_5m":(y-x) if x is not None and y is not None else None}
 for tag,v in variants.items():
-    report["variants"][tag]["source_coverage"]={"required_tile_count":v["source_coverage"]["required_tile_count"],"total_decoded_points":v["source_coverage"]["total_decoded_points"],"total_class_2_ground_points":v["source_coverage"]["total_class_2_ground_points"],"total_class_8_model_key_points":v["source_coverage"]["total_class_8_model_key_points"]}
+    report["variants"][tag]["source_coverage"]={"required_tile_count":v["source_coverage"]["required_tile_count"],"total_decoded_points":v["source_coverage"]["total_decoded_points"],"total_class_2_ground_points":v["source_coverage"]["total_class_2_ground_points"],"total_class_8_model_key_points":v["source_coverage"]["total_class_8_model_key_points"],"tiles":[{"tile":z["tile"],"sha256":z["sha256"],"decoded_point_count":z["decoded_point_count"]} for z in v["source_coverage"]["tiles"]]}
     report["variants"][tag]["per_barrio"]=v["per_barrio"]
 a.report.parent.mkdir(parents=True,exist_ok=True); a.report.write_text(json.dumps(report,indent=2,ensure_ascii=False)+"\n")
 print(json.dumps({"status":"COMPLETE","report":str(a.report),"comparison":report["comparison"]},indent=2))
