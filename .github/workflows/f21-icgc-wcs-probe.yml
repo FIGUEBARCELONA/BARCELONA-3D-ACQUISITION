@@ -1,0 +1,71 @@
+name: F21 ICGC WCS numeric elevation coverage probe
+on:
+  push:
+    branches:
+      - work/f21-full-scene-integration-20261211
+    paths:
+      - ".github/workflows/f21-icgc-wcs-probe.yml"
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Probe public ICGC WCS endpoints for numeric DTM coverage
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/f21-icgc-wcs-probe
+          python - <<'PY'
+          from pathlib import Path
+          from urllib.parse import urlparse
+          import json, requests, re
+          root=Path("/tmp/f21-icgc-wcs-probe")
+          bases=[
+            "https://geoserveis.icgc.cat/servei/catalunya/elevacions-territorial/wcs",
+            "https://geoserveis.icgc.cat/servei/catalunya/elevacions-territorial/ows",
+            "https://geoserveis.icgc.cat/servei/catalunya/elevacions-territorial/wcs/service",
+            "https://geoserveis.icgc.cat/servei/catalunya/elevacions-territorial/ows/service",
+            "https://geoserveis.icgc.cat/servei/catalunya/elevacions-territorial",
+            "https://geoserveis.icgc.cat/servei/catalunya/elevacions-territorial/wms",
+          ]
+          variants=[
+            {"service":"WCS","version":"2.0.1","request":"GetCapabilities"},
+            {"service":"WCS","version":"1.0.0","request":"GetCapabilities"},
+            {"service":"WCS","version":"1.1.1","request":"GetCapabilities"},
+          ]
+          report=[]
+          session=requests.Session()
+          session.headers.update({"User-Agent":"F21-ICGC-WCS-source-validation/1.0","Accept":"application/xml,text/xml,*/*"})
+          for bi,base in enumerate(bases):
+            for vi,params in enumerate(variants):
+              item={"base":base,"params":params}
+              try:
+                response=session.get(base,params=params,timeout=(10,25))
+                name=f"endpoint_{bi}_{vi}.xml"
+                (root/name).write_bytes(response.content)
+                body=response.text[:12000]
+                item.update({
+                  "status_code":response.status_code,
+                  "final_url":response.url,
+                  "content_type":response.headers.get("content-type"),
+                  "bytes":len(response.content),
+                  "saved":name,
+                  "looks_like_wcs":bool(re.search(r"<(?:\\w+:)?Capabilities\\b|<(?:\\w+:)?WCS_Capabilities\\b",body,re.I)),
+                  "body_excerpt":re.sub(r"\\s+"," ",body)[:1200]
+                })
+              except Exception as exc:
+                item["error"]=str(exc)
+              report.append(item)
+          (root/"WCS_ENDPOINT_REPORT.json").write_text(json.dumps(report,indent=2)+"\n")
+          for item in report:
+            print(json.dumps(item,ensure_ascii=False))
+          PY
+      - name: Upload WCS endpoint evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-WCS-NUMERIC-DTM-ENDPOINT-PROBE-20261211
+          path: /tmp/f21-icgc-wcs-probe/
+          if-no-files-found: warn
+          retention-days: 30
