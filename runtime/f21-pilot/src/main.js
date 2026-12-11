@@ -455,7 +455,7 @@ async function start() {
 
     setProgress(96, "Carregant terreny LiDAR i ortofotografia original de l'ICGC…");
     const surfaceSources = await loadLidarAndOrthophoto();
-    console.info("F21_SURFACE_SOURCES_READY", surfaceSources);
+    console.info("F21_SURFACE_SOURCES_READY " + JSON.stringify(surfaceSources));
 
     byId("stat-tiles").textContent = formatNumber(report.building_meshes.length);
     byId("stat-entities").textContent = formatNumber(totalEntities);
