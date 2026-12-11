@@ -199,7 +199,7 @@ jobs:
             page.on("pageerror", e => errors.push(String(e)));
             page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
             try {
-              await page.goto("http://127.0.0.1:8765/", { waitUntil: "domcontentloaded", timeout: 60000 });
+              await page.goto("http://127.0.0.1:8765/?qa=1", { waitUntil: "domcontentloaded", timeout: 60000 });
               await page.waitForFunction(() => {
                 const s = document.querySelector("#runtime-state")?.textContent?.trim();
                 return s === "VALIDAT" || s === "ERROR";
@@ -273,6 +273,10 @@ jobs:
                   if (await input.isChecked()) await input.uncheck();
                 }
               }
+              await page.evaluate(() => {
+                if (typeof window.__F21_FIT_TERRAIN__ !== "function") throw new Error("QA terrain camera fit is unavailable.");
+                window.__F21_FIT_TERRAIN__();
+              });
               await page.waitForTimeout(500);
               await page.screenshot({
                 path: "/tmp/F21_PILOT_TERRAIN_ONLY.png",
@@ -304,6 +308,7 @@ jobs:
                 if (delta > 24) terrainDiffPixels++;
               }
               await terrainRows.first().locator("input[type=checkbox]").check();
+              await page.evaluate(() => window.__F21_FIT_SCENE__?.());
               for (const group of [buildingRowsForTerrain, elevatedRowsForTerrain]) {
                 for (let i = 0; i < await group.count(); i++) await group.nth(i).locator("input[type=checkbox]").check();
               }
