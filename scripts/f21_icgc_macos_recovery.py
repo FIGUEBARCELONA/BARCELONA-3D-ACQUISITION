@@ -222,6 +222,10 @@ def main():
     (REPORT / "F21_ICGC_MACOS_MANIFEST.sha256").write_text(
         sha256_file(out) + "  F21_ICGC_MACOS_MANIFEST.json\n", encoding="utf-8"
     )
+    print("ICGC_PROBES:")
+    print(json.dumps(probe_results, ensure_ascii=False, indent=2))
+    print("ICGC_DOWNLOADS:")
+    print(json.dumps(downloads, ensure_ascii=False, indent=2))
     print(json.dumps(manifest["summary"], ensure_ascii=False, indent=2))
     print("STATUS:", manifest["status"])
 
