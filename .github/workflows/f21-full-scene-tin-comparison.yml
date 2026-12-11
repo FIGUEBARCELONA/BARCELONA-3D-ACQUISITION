@@ -124,9 +124,12 @@ jobs:
           assert set(r["variants"]["5m"]["per_barrio"])=={"01","08","09","10"}
           assert set(r["variants"]["8m"]["per_barrio"])=={"01","08","09","10"}
           for v in ("5m","8m"):
+              assert r["variants"][v]["triangulation_mode"] == "global"
               assert len(r["variants"][v]["partition_seam_continuity"]) > 0
               summary=r["variants"][v]["partition_seam_summary"]
               assert summary["seam_count"] == summary["pass_count"]+summary["warning_count"]+summary["not_assessed_count"]+summary["not_applicable_count"]
+              assert summary["height_mismatch_count"] == 0
+              assert summary["height_continuity_pass_count"] == summary["seam_count"]-summary["not_applicable_count"]
           for v in ("5m","8m"):
               rej=r["variants"][v]["triangulation_rejections"]
               assert rej["accepted_triangles"]==r["variants"][v]["triangles"]
