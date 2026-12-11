@@ -105,7 +105,7 @@ jobs:
                 animations: "disabled",
                 caret: "hide"
               });
-              const numeric = value => Number(String(value || "").replace(/\\D/g, ""));
+              const numeric = value => Number(String(value || "").replace(/\D/g, ""));
               if (result.runtime_state !== "VALIDAT" ||
                   result.scene_status !== "GEOMETRIA ORIGINAL CARREGADA" ||
                   numeric(result.packages) !== 4 ||
