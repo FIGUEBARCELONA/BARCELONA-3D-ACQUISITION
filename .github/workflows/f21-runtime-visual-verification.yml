@@ -196,8 +196,15 @@ jobs:
             });
             const page = await browser.newPage({ viewport: { width: 1600, height: 1100 }, deviceScaleFactor: 1 });
             const errors = [];
+            let surfaceSourceReport = null;
             page.on("pageerror", e => errors.push(String(e)));
-            page.on("console", m => { if (m.type() === "error") errors.push(m.text()); });
+            page.on("console", m => {
+              if (m.type() === "error") errors.push(m.text());
+              if (m.type() === "info" && m.text().startsWith("F21_SURFACE_SOURCES_READY ")) {
+                try { surfaceSourceReport = JSON.parse(m.text().slice("F21_SURFACE_SOURCES_READY ".length)); }
+                catch (e) { errors.push("Invalid F21 surface source report: " + String(e)); }
+              }
+            });
             try {
               await page.goto("http://127.0.0.1:8765/?qa=1", { waitUntil: "domcontentloaded", timeout: 60000 });
               await page.waitForFunction(() => {
@@ -390,6 +397,15 @@ jobs:
                   result.terrain_checked !== 1 ||
                   result.lidar_point_layers !== 1 ||
                   result.lidar_points_checked !== 0 ||
+                  !surfaceSourceReport ||
+                  surfaceSourceReport.terrainVertices !== 679942 ||
+                  surfaceSourceReport.terrainTriangles !== 775355 ||
+                  surfaceSourceReport.lidarSamplePoints !== 1112431 ||
+                  surfaceSourceReport.orthophotoCrs !== "EPSG:25831" ||
+                  surfaceSourceReport.orthophotoTextureDimensions?.width !== 4573 ||
+                  surfaceSourceReport.orthophotoTextureDimensions?.height !== 5500 ||
+                  surfaceSourceReport.orthophotoUvBounds?.min?.some(v => v < -0.002) ||
+                  surfaceSourceReport.orthophotoUvBounds?.max?.some(v => v > 1.002) ||
                   result.building_layers !== 4 ||
                   result.topography_layers !== 10 ||
                   result.elevated_topography_layers !== 4 ||
