@@ -1,4 +1,4 @@
-name: F21 official barrio versus LiDAR terrain footprint overlay
+name: F21 official barrio versus LiDAR terrain and building surface overlay
 on:
   push:
     branches:
@@ -11,7 +11,7 @@ permissions:
 jobs:
   overlay:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - name: Download the verified full-scene Three.js runtime artifact
         uses: actions/download-artifact@v4
@@ -25,114 +25,231 @@ jobs:
         run: |
           set -euo pipefail
           curl --fail --location --retry 3 \
-            --user-agent "F21-neighborhood-terrain-overlay/1.0" \
+            --user-agent "F21-neighborhood-surface-overlay/1.0" \
             "https://raw.githubusercontent.com/martgnz/bcn-geodata/master/barris/barris.geojson" \
             -o /tmp/barris.geojson
           test -s /tmp/f21-runtime/data/F21_LIDAR_FULL_SCENE/F21_LIDAR_FULL_SCENE_MANIFEST.json
+          test -s /tmp/f21-runtime/reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Calculate LiDAR TIN support inside the four official barrio polygons
+      - name: Rasterize buildings and LiDAR terrain against official barrio boundaries at 2 m
         run: |
           set -euo pipefail
-          python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: numpy==2.1.3 shapely==2.0.7 pyproj==3.7.0
+          python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: numpy==2.1.3 shapely==2.0.7 pyproj==3.7.0 rasterio==1.4.3
           python - <<'PY'
           from pathlib import Path
-          import json
+          import json, math
           import numpy as np
           from shapely.geometry import shape
-          from shapely.ops import transform, unary_union
-          from shapely import contains_xy
+          from shapely.ops import transform as transform_geom
           from pyproj import Transformer
+          from rasterio.features import rasterize
+          from rasterio.transform import from_origin
 
           root=Path("/tmp/f21-runtime")
-          data=json.loads(Path("/tmp/barris.geojson").read_text())
-          manifest=json.loads((root/"data/F21_LIDAR_FULL_SCENE/F21_LIDAR_FULL_SCENE_MANIFEST.json").read_text())
+          geojson=json.loads(Path("/tmp/barris.geojson").read_text())
+          terrain_root=root/"data/F21_LIDAR_FULL_SCENE"
+          terrain_manifest=json.loads((terrain_root/"F21_LIDAR_FULL_SCENE_MANIFEST.json").read_text())
+          geometry_report=json.loads((root/"reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json").read_text())
           transformer=Transformer.from_crs("EPSG:4326","EPSG:25831",always_xy=True)
           wanted={"01","08","09","10"}
           barrios={}
-          for feature in data["features"]:
+          for feature in geojson["features"]:
               props=feature["properties"]
               code=str(props.get("BARRI","")).zfill(2)
               if code not in wanted:
                   continue
-              geom=shape(feature["geometry"])
-              geom=transform(transformer.transform,geom)
-              barrios[code]={
-                  "name":props.get("NOM"),
-                  "area_attribute_m2":float(props.get("AREA",0)),
-                  "geometry":geom,
-                  "area_projected_m2":geom.area
-              }
+              geom=transform_geom(transformer.transform,shape(feature["geometry"]))
+              barrios[code]={"name":props.get("NOM"),"official_area_m2":float(props.get("AREA",0)),"geometry":geom}
           if set(barrios)!=wanted:
-              raise SystemExit(f"Official barrio GeoJSON is missing expected codes: {sorted(wanted-set(barrios))}")
-          union=unary_union([x["geometry"] for x in barrios.values()])
-          origin=np.asarray(manifest["scene_origin_wcs"][:2],dtype=np.float64)
-          totals={code:{"triangle_area_m2":0.0,"triangle_count":0,"vertex_count":0} for code in barrios}
-          union_area=0.0
-          union_triangles=0
-          total_area=0.0
-          for tile in manifest["terrain"]["mesh_tiles"]:
-              pos=np.fromfile(root/"data/F21_LIDAR_FULL_SCENE"/tile["positions_file"],dtype="<f4").reshape(-1,3)
-              idx=np.fromfile(root/"data/F21_LIDAR_FULL_SCENE"/tile["indices_file"],dtype="<u4").reshape(-1,3)
-              p0=pos[idx[:,0],:2].astype(np.float64)+origin
-              p1=pos[idx[:,1],:2].astype(np.float64)+origin
-              p2=pos[idx[:,2],:2].astype(np.float64)+origin
+              raise SystemExit(f"Expected barrio codes {sorted(wanted)}, found {sorted(barrios)}")
+
+          minx=min(x["geometry"].bounds[0] for x in barrios.values())
+          miny=min(x["geometry"].bounds[1] for x in barrios.values())
+          maxx=max(x["geometry"].bounds[2] for x in barrios.values())
+          maxy=max(x["geometry"].bounds[3] for x in barrios.values())
+          cell=2.0
+          x0=math.floor(minx/cell)*cell
+          y0=math.floor(miny/cell)*cell
+          x1=math.ceil(maxx/cell)*cell
+          y1=math.ceil(maxy/cell)*cell
+          width=int(round((x1-x0)/cell))
+          height=int(round((y1-y0)/cell))
+          affine=from_origin(x0,y1,cell,cell)
+          out_shape=(height,width)
+
+          def rasterize_geometries(mask, geometries, chunk_size=20000):
+              for start in range(0,len(geometries),chunk_size):
+                  chunk=geometries[start:start+chunk_size]
+                  layer=rasterize(
+                      ((geom,1) for geom in chunk),
+                      out_shape=out_shape,
+                      transform=affine,
+                      fill=0,
+                      dtype="uint8",
+                      all_touched=False
+                  )
+                  mask |= layer
+              return mask
+
+          barrio_masks={}
+          for code,item in barrios.items():
+              barrio_masks[code]=rasterize(
+                  [(item["geometry"],1)],
+                  out_shape=out_shape,
+                  transform=affine,
+                  fill=0,
+                  dtype="uint8",
+                  all_touched=False
+              ).astype(bool)
+
+          # Buildings: rasterize the union of upward-facing horizontal triangles
+          # from the original municipal 3D DWG meshes. Upward and downward XY
+          # areas are also measured independently as a mesh-closure cross-check.
+          building_masks={code:np.zeros(out_shape,dtype="uint8") for code in wanted}
+          building_checks={}
+          for package in geometry_report["building_meshes"]:
+              code=str(package["barrio"]).zfill(2)
+              if code not in wanted:
+                  continue
+              pos_path=root/package["buffers"]["positions"]["path"]
+              nor_path=root/package["buffers"]["normals"]["path"]
+              pos=np.fromfile(pos_path,dtype="<f4").reshape(-1,3)
+              nor=np.fromfile(nor_path,dtype="<f4").reshape(-1,3)
+              tri=pos.reshape(-1,3,3).astype(np.float64)
+              ntri=nor.reshape(-1,3,3)
+              origin=np.asarray(package["origin_float64"][:2],dtype=np.float64)
+              tri[:,:,:2]+=origin
+              p0,p1,p2=tri[:,0,:2],tri[:,1,:2],tri[:,2,:2]
               cross=(p1[:,0]-p0[:,0])*(p2[:,1]-p0[:,1])-(p1[:,1]-p0[:,1])*(p2[:,0]-p0[:,0])
-              areas=np.abs(cross)*0.5
-              centroids=(p0+p1+p2)/3.0
-              total_area+=float(areas.sum())
-              mask_union=contains_xy(union,centroids[:,0],centroids[:,1])
-              union_area+=float(areas[mask_union].sum())
-              union_triangles+=int(mask_union.sum())
-              for code,item in barrios.items():
-                  mask=contains_xy(item["geometry"],centroids[:,0],centroids[:,1])
-                  totals[code]["triangle_area_m2"]+=float(areas[mask].sum())
-                  totals[code]["triangle_count"]+=int(mask.sum())
-                  totals[code]["vertex_count"]+=int(contains_xy(item["geometry"],pos[:,0].astype(np.float64)+origin[0],pos[:,1].astype(np.float64)+origin[1]).sum())
+              xy_area=np.abs(cross)*0.5
+              mean_nz=ntri[:,:,2].mean(axis=1)
+              up=mean_nz>0.9
+              down=mean_nz<-0.9
+              building_checks[code]={
+                  "upward_horizontal_xy_area_m2":float(xy_area[up].sum()),
+                  "downward_horizontal_xy_area_m2":float(xy_area[down].sum()),
+                  "upward_triangle_count":int(up.sum()),
+                  "downward_triangle_count":int(down.sum()),
+                  "up_down_area_relative_difference":float(abs(xy_area[up].sum()-xy_area[down].sum())/max(xy_area[up].sum(),1.0))
+              }
+              shapes=[]
+              for i in np.flatnonzero(up & (xy_area>0.01)):
+                  a=tuple(map(float,p0[i])); b=tuple(map(float,p1[i])); c=tuple(map(float,p2[i]))
+                  shapes.append({"type":"Polygon","coordinates":[[a,b,c,a]]})
+                  if len(shapes)>=20000:
+                      rasterize_geometries(building_masks[code],shapes)
+                      shapes=[]
+              if shapes:
+                  rasterize_geometries(building_masks[code],shapes)
+
+          # Terrain: rasterize the actual source-backed TIN triangles from all
+          # twelve LAZ-derived partitions, restored from the local Three.js
+          # coordinates to EPSG:25831 using the manifest's scene WCS origin.
+          terrain_mask=np.zeros(out_shape,dtype="uint8")
+          scene_origin=np.asarray(terrain_manifest["scene_origin_wcs"][:2],dtype=np.float64)
+          terrain_triangle_count=0
+          terrain_area_recomputed=0.0
+          for tile in terrain_manifest["terrain"]["mesh_tiles"]:
+              pos=np.fromfile(terrain_root/tile["positions_file"],dtype="<f4").reshape(-1,3)
+              idx=np.fromfile(terrain_root/tile["indices_file"],dtype="<u4").reshape(-1,3)
+              p0=pos[idx[:,0],:2].astype(np.float64)+scene_origin
+              p1=pos[idx[:,1],:2].astype(np.float64)+scene_origin
+              p2=pos[idx[:,2],:2].astype(np.float64)+scene_origin
+              cross=(p1[:,0]-p0[:,0])*(p2[:,1]-p0[:,1])-(p1[:,1]-p0[:,1])*(p2[:,0]-p0[:,0])
+              area=np.abs(cross)*0.5
+              terrain_area_recomputed+=float(area.sum())
+              valid=area>0.01
+              terrain_triangle_count+=int(valid.sum())
+              shapes=[]
+              for i in np.flatnonzero(valid):
+                  a=tuple(map(float,p0[i])); b=tuple(map(float,p1[i])); c=tuple(map(float,p2[i]))
+                  shapes.append({"type":"Polygon","coordinates":[[a,b,c,a]]})
+                  if len(shapes)>=20000:
+                      rasterize_geometries(terrain_mask,shapes)
+                      shapes=[]
+              if shapes:
+                  rasterize_geometries(terrain_mask,shapes)
+
+          result={}
+          union_counts={k:0 for k in ["barrio","building","open_ground","terrain_inside_barrio","terrain_on_open_ground","terrain_overlap_buildings","uncovered_open_ground","combined_building_or_terrain"]}
+          for code,item in barrios.items():
+              barrio=barrio_masks[code]
+              building=(building_masks[code]>0)&barrio
+              terrain=(terrain_mask>0)&barrio
+              open_ground=barrio&~building
+              terrain_open=open_ground&terrain
+              overlap=building&terrain
+              uncovered=open_ground&~terrain
+              combined=barrio&(building|terrain)
+              counts={
+                  "barrio":int(barrio.sum()),
+                  "building":int(building.sum()),
+                  "open_ground":int(open_ground.sum()),
+                  "terrain_inside_barrio":int(terrain.sum()),
+                  "terrain_on_open_ground":int(terrain_open.sum()),
+                  "terrain_overlap_buildings":int(overlap.sum()),
+                  "uncovered_open_ground":int(uncovered.sum()),
+                  "combined_building_or_terrain":int(combined.sum())
+              }
+              area={k:v*cell*cell for k,v in counts.items()}
+              result[code]={
+                  "name":item["name"],
+                  "official_area_m2":item["official_area_m2"],
+                  "rasterized_barrio_area_m2":area["barrio"],
+                  "rasterized_building_footprint_m2":area["building"],
+                  "open_ground_area_m2":area["open_ground"],
+                  "terrain_area_inside_barrio_m2":area["terrain_inside_barrio"],
+                  "terrain_coverage_of_open_ground_ratio":counts["terrain_on_open_ground"]/counts["open_ground"] if counts["open_ground"] else None,
+                  "terrain_overlap_buildings_m2":area["terrain_overlap_buildings"],
+                  "uncovered_open_ground_m2":area["uncovered_open_ground"],
+                  "combined_building_or_terrain_coverage_ratio":counts["combined_building_or_terrain"]/counts["barrio"] if counts["barrio"] else None,
+                  "building_mesh_crosscheck":building_checks.get(code)
+              }
+              for key,value in counts.items():
+                  union_counts[key]+=value
+
+          union_area={k:v*cell*cell for k,v in union_counts.items()}
           report={
-              "source":"Ajuntament de Barcelona official barrio boundaries, distributed as GeoJSON by martgnz/bcn-geodata from CartoBCN shapefiles (CC-BY)",
+              "source_boundaries":"CartoBCN official barrio boundary shapefile distributed as GeoJSON by martgnz/bcn-geodata; source CRS WGS84, transformed to EPSG:25831.",
+              "building_source":"Original municipal 3D DWG-derived Three.js meshes; only upward-facing horizontal triangles are rasterized as building roof/footprint coverage.",
+              "terrain_source":"Original ICGC LiDAR class-2 Ground and class-8 Model Key Points, triangulated without synthetic or interpolated vertices.",
               "crs":"EPSG:25831",
-              "method":"Sum of XY areas of source-backed TIN triangles whose centroids fall inside each official barrio polygon; centroid boundary assignment is an approximation limited by the mesh edge threshold.",
-              "barrio_count":len(barrios),
-              "barrios":{
-                  code:{
-                      "name":item["name"],
-                      "official_area_attribute_m2":item["area_attribute_m2"],
-                      "projected_polygon_area_m2":item["area_projected_m2"],
-                      "tin_triangle_area_inside_m2":totals[code]["triangle_area_m2"],
-                      "tin_triangle_count_inside":totals[code]["triangle_count"],
-                      "selected_grid_vertices_inside":totals[code]["vertex_count"],
-                      "tin_area_over_barrio_area_ratio":totals[code]["triangle_area_m2"]/item["area_projected_m2"] if item["area_projected_m2"] else None
-                  }
-                  for code,item in barrios.items()
-              },
+              "grid":{"cell_size_m":cell,"width":width,"height":height,"origin_x":x0,"origin_y_top":y1,"pixel_area_m2":cell*cell},
+              "rasterization":"2 m cell-centre rasterization; terrain triangles and upward-facing building mesh triangles are rasterized separately and compared inside the four official barrio polygons.",
+              "barrios":result,
               "union":{
-                  "official_area_m2":union.area,
-                  "tin_triangle_area_inside_m2":union_area,
-                  "tin_triangle_count_inside":union_triangles,
-                  "tin_area_over_barrio_union_ratio":union_area/union.area if union.area else None
+                  "rasterized_barrio_area_m2":union_area["barrio"],
+                  "rasterized_building_footprint_m2":union_area["building"],
+                  "open_ground_area_m2":union_area["open_ground"],
+                  "terrain_area_inside_barrio_m2":union_area["terrain_inside_barrio"],
+                  "terrain_on_open_ground_m2":union_area["terrain_on_open_ground"],
+                  "terrain_coverage_of_open_ground_ratio":union_counts["terrain_on_open_ground"]/union_counts["open_ground"] if union_counts["open_ground"] else None,
+                  "terrain_overlap_buildings_m2":union_area["terrain_overlap_buildings"],
+                  "uncovered_open_ground_m2":union_area["uncovered_open_ground"],
+                  "combined_building_or_terrain_coverage_ratio":union_counts["combined_building_or_terrain"]/union_counts["barrio"] if union_counts["barrio"] else None
               },
-              "all_mesh":{
-                  "manifest_triangle_area_m2":manifest["terrain"]["supported_triangle_area_m2"],
-                  "recomputed_triangle_area_m2":total_area,
-                  "triangle_count":manifest["terrain"]["triangle_count"],
-                  "vertex_count":manifest["terrain"]["mesh_vertex_count_with_partition_duplicates"],
-                  "mesh_tiles":len(manifest["terrain"]["mesh_tiles"])
+              "mesh_reconciliation":{
+                  "manifest_triangle_area_m2":terrain_manifest["terrain"]["supported_triangle_area_m2"],
+                  "recomputed_triangle_area_m2":terrain_area_recomputed,
+                  "manifest_triangle_count":terrain_manifest["terrain"]["triangle_count"],
+                  "rasterized_triangle_count":terrain_triangle_count,
+                  "terrain_mesh_tiles":len(terrain_manifest["terrain"]["mesh_tiles"])
               }
           }
           Path("/tmp/F21_BARRIO_TERRAIN_OVERLAY_REPORT.json").write_text(json.dumps(report,indent=2,ensure_ascii=False)+"\n")
           print(json.dumps(report,indent=2,ensure_ascii=False))
           PY
 
-      - name: Upload official barrio terrain overlay report
+      - name: Upload official barrio building and terrain coverage report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: F21-BARRIO-TERRAIN-OVERLAY-REPORT-20261211
+          name: F21-BARRIO-BUILDING-TERRAIN-RASTER-OVERLAY-20261211
           path: /tmp/F21_BARRIO_TERRAIN_OVERLAY_REPORT.json
           if-no-files-found: warn
           retention-days: 30
