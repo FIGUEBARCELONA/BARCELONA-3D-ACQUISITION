@@ -81,6 +81,75 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+
+      - name: Resolve exact LiDAR and 250m raster tile IDs through the ICGC proxy
+        run: |
+          set -e
+          mkdir -p /tmp/icgc-index
+          curl -4 -fL --connect-timeout 10 --max-time 120 --silent --show-error \
+            "https://proxy.icgc.cat/proxy/proxy_icgc.cgi?url=https://datacloud.icgc.cat/datacloud/lidar-territorial/json_EPSG25831/lidar-territorial-tall.json" \
+            -o /tmp/icgc-index/lidar-territorial-tall.json
+          curl -4 -fL --connect-timeout 10 --max-time 90 --silent --show-error \
+            "https://visors.icgc.cat/appdownloads/lib/json/tall250m.json" \
+            -o /tmp/icgc-index/tall250m.json
+          python3 - <<'PY'
+          import json, pathlib, urllib.request, urllib.error
+          bbox=(429589.59657332767,4580784.473179082,430477.97575666854,4581852.874554151)
+          def coordinates(v, out):
+              if isinstance(v,(list,tuple)):
+                  if len(v)>=2 and all(isinstance(x,(int,float)) for x in v[:2]):
+                      out.append((float(v[0]),float(v[1])))
+                  else:
+                      for x in v: coordinates(x,out)
+          def scan(path, idfield):
+              data=json.loads(pathlib.Path(path).read_text())
+              feats=data.get("features",[])
+              rows=[]
+              for f in feats:
+                  p=f.get("properties") or {}
+                  pts=[]; coordinates((f.get("geometry") or {}).get("coordinates"),pts)
+                  if not pts: continue
+                  ex=(min(x for x,y in pts),min(y for x,y in pts),max(x for x,y in pts),max(y for x,y in pts))
+                  if ex[0]<=bbox[2] and ex[2]>=bbox[0] and ex[1]<=bbox[3] and ex[3]>=bbox[1]:
+                      rows.append({"id":p.get(idfield),"properties":p,"bounds":ex})
+              return rows
+          lidar=scan("/tmp/icgc-index/lidar-territorial-tall.json","ID1K")
+          grid=scan("/tmp/icgc-index/tall250m.json","IDABS")
+          print("LIDAR_INDEX_INTERSECTIONS",json.dumps(lidar,ensure_ascii=False))
+          print("GRID_250M_INTERSECTIONS",json.dumps(grid,ensure_ascii=False))
+          lidar_ids=[str(x["id"]) for x in lidar if x["id"]]
+          grid_ids=[str(x["id"]) for x in grid if x["id"]]
+          print("LIDAR_IDS",json.dumps(lidar_ids))
+          print("GRID_IDS_COUNT",len(grid_ids))
+          if len(lidar_ids)!=4:
+              raise SystemExit("Expected exactly four LiDAR 1km sheets intersecting the pilot bbox.")
+          if not grid_ids:
+              raise SystemExit("No 250m raster grid cells intersect the pilot bbox.")
+          sheet_lidar="&".join(lidar_ids)+"&"
+          sheet_grid="&".join(grid_ids)+"&"
+          def check(label, sheet, serie, fmt):
+              url=f"https://descarregues.icgc.cat/checkZipSize/{sheet}/{serie}/{fmt}"
+              req=urllib.request.Request(url,headers={"User-Agent":"F21-ICGC-source-recovery/1.0"})
+              try:
+                  with urllib.request.urlopen(req,timeout=120) as r:
+                      body=r.read()
+                      print("ZIP_SIZE_CHECK",label,"HTTP",r.status,"BYTES",len(body),"BODY",body[:2000].decode("utf-8","replace"))
+              except Exception as e:
+                  print("ZIP_SIZE_CHECK_FAILED",label,repr(e))
+          check("LIDAR_2021_2023_LAZ",sheet_lidar,"45","laz")
+          for label,serie in [("DTM_AMB_25CM","171"),("DSM_AMB_25CM","179"),("ORTHO_LOCAL","140")]:
+              check(label,sheet_grid,serie,"tif")
+          PY
+      - name: Preserve exact ICGC tile index and size-check evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-tile-index-evidence
+          path: /tmp/icgc-index/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
+
       - name: Retrieve official WMS capabilities and test raster exports
         run: |
           set +e
