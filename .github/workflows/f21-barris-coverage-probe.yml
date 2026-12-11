@@ -1,0 +1,80 @@
+name: F21 official Barcelona barrio footprint coverage probe
+on:
+  push:
+    branches:
+      - work/f21-full-scene-integration-20261211
+    paths:
+      - ".github/workflows/f21-barris-coverage-probe.yml"
+permissions:
+  contents: read
+jobs:
+  barrios:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Retrieve official GeoBcn polygons for the four F21 neighborhoods
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/f21-barris
+          python -m pip install --disable-pip-version-check --no-cache-dir requests shapely pyproj
+          python - <<'PY'
+          from pathlib import Path
+          import json, requests
+          from shapely.geometry import shape, mapping
+          from shapely.ops import transform, unary_union
+          from pyproj import Transformer
+
+          root=Path("/tmp/f21-barris")
+          url="https://geobcn.nexusgeografics.com/GeoBcn/serveis/territori/barris/"
+          r=requests.get(url,params={"out_proj":"EPSG:25831"},headers={"User-Agent":"F21-official-neighborhood-footprint-validation/1.0","Accept":"application/json"},timeout=(15,60))
+          (root/"geobcn_barris_response.json").write_bytes(r.content)
+          r.raise_for_status()
+          data=r.json()
+          items=data.get("resultats",data.get("results",data if isinstance(data,list) else []))
+          wanted={"01","08","09","10"}
+          features=[]
+          for item in items:
+              code=str(item.get("codi",item.get("id",""))).zfill(2)
+              if code not in wanted:
+                  continue
+              geom=item.get("geometria",item.get("geometry"))
+              if not geom:
+                  continue
+              if "type" not in geom:
+                  geom={"type":"Polygon","coordinates":geom.get("coordinates",geom)}
+              g=shape(geom)
+              projection=geom.get("proj") if isinstance(geom,dict) else None
+              if projection and projection not in ("EPSG:25831","25831"):
+                  g=transform(Transformer.from_crs(projection,"EPSG:25831",always_xy=True).transform,g)
+              features.append({
+                  "type":"Feature",
+                  "properties":{"codi":code,"nom":item.get("nom",item.get("name"))},
+                  "geometry":mapping(g),
+                  "_area_m2":g.area,
+                  "_bounds":list(g.bounds)
+              })
+          union=unary_union([shape(f["geometry"]) for f in features]) if features else None
+          report={
+              "source":url,
+              "requested_output_crs":"EPSG:25831",
+              "response_status":r.status_code,
+              "response_top_level_keys":list(data.keys()) if isinstance(data,dict) else None,
+              "feature_count":len(features),
+              "features":[{"code":f["properties"]["codi"],"name":f["properties"]["nom"],"area_m2":f["_area_m2"],"bounds_epsg25831":f["_bounds"]} for f in features],
+              "union_area_m2":union.area if union else None,
+              "union_bounds_epsg25831":list(union.bounds) if union else None
+          }
+          (root/"F21_OFFICIAL_BARRIO_FOOTPRINT_REPORT.json").write_text(json.dumps(report,indent=2,ensure_ascii=False)+"\n")
+          (root/"F21_OFFICIAL_BARRIO_FOOTPRINTS.geojson").write_text(json.dumps({"type":"FeatureCollection","features":[{k:v for k,v in f.items() if not k.startswith("_")} for f in features]},ensure_ascii=False)+"\n")
+          print(json.dumps(report,indent=2,ensure_ascii=False))
+          if len(features)!=4:
+              raise SystemExit("Expected exactly four official barrio polygons: 01, 08, 09, 10.")
+          PY
+      - name: Upload official neighborhood footprint evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-OFFICIAL-BARRIO-FOOTPRINTS-20261211
+          path: /tmp/f21-barris/
+          if-no-files-found: warn
+          retention-days: 30
