@@ -14,9 +14,9 @@ This is a local, self-contained Three.js viewer for the validated F21 structural
 ## Data loaded
 
 - Four original municipal 3D DWG packages: Barri 01, 08, 09 and 10.
-- Four DGN linework packages with real elevation values.
+- Ten original DGN linework layers: four with real elevation values and six planimetric 1:1000 sheets.
 - The source mesh entity map and geometry metadata are included with the data artifact.
-- The six 2D 1:1000 DGN sheets remain in the data package but are not rendered as elevated terrain. They must be draped against a verified terrain surface before use in the 3D scene.
+- The six 2D 1:1000 DGN sheets are loaded as separate, togglable planimetric layers at their source Z=0 and are hidden by default. They are not represented as elevated geometry and are not synthetically draped. Draping is deferred until a verified terrain surface is available.
 
 ## Run locally
 
@@ -33,7 +33,7 @@ Then open http://localhost:8000.
 - Left drag: orbit.
 - Mouse wheel: zoom.
 - Shift + drag: pan.
-- Layer checkboxes: toggle each original DWG or 3D DGN line set.
+- Layer checkboxes: toggle each of the four original DWG packages and ten DGN layers. Four DGN layers contain source elevations; six 2D planimetric layers remain at source Z=0 and are hidden by default.
 - Enquadrar: frame the loaded pilot.
 
 ## Explicit scope limit
