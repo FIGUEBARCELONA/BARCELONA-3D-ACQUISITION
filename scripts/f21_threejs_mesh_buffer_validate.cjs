@@ -40,6 +40,9 @@ function main() {
       }
       const metaPath = path.resolve(entry.meta_path);
       const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+      if (!entry.mesh_count_matches_dxf_scan) throw new Error("ezdxf MESH count does not match the normalized DXF entity scan.");
+      if (meta.source.declared_crs !== "EPSG:25831" || meta.source.units !== "metre") throw new Error("Source CRS or units metadata is not the expected verified value.");
+      if (!(meta.geospatial.float32_error_bound_m < 0.001)) throw new Error("Float32 local-coordinate error bound exceeds 1 mm.");
       const posPath = path.resolve(meta.exported_geometry.buffers.positions.path);
       const normPath = path.resolve(meta.exported_geometry.buffers.normals.path);
       const itemsPath = path.resolve(meta.exported_geometry.items_path);
@@ -82,6 +85,9 @@ function main() {
         && worldMax.every((v, i) => v <= sourceBounds.max[i] + tolerance);
       if (!withinSourceBounds) throw new Error("Three.js geometry bounds exceed original MESH source bounds.");
 
+      if (sha256File(posPath) !== meta.exported_geometry.buffers.positions.sha256) throw new Error("Position buffer SHA-256 mismatch.");
+      if (sha256File(normPath) !== meta.exported_geometry.buffers.normals.sha256) throw new Error("Normal buffer SHA-256 mismatch.");
+      if (sha256File(itemsPath) !== meta.exported_geometry.items_sha256) throw new Error("MESH item map SHA-256 mismatch.");
       const items = JSON.parse(fs.readFileSync(itemsPath, "utf8"));
       const activeItems = items.filter(x => Number.isInteger(x.vertex_count) && Number.isInteger(x.start_vertex));
       let expectedStart = 0;
