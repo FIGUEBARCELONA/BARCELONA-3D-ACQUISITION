@@ -106,6 +106,7 @@ def probe(asset):
 def download(asset, probe_result):
     result = {
         "id": asset["id"],
+        "category": asset["category"],
         "url": asset["url"],
         "path": asset["path"].as_posix(),
         "status": "NOT_ATTEMPTED",
