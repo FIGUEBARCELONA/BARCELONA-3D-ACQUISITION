@@ -79,7 +79,7 @@ def load_barrios(path):
         if WANTED[code] not in name: raise SystemExit(f"Official BARRI code/name mismatch: {code} / {props.get('NOM')}")
         if code in selected: raise SystemExit(f"Duplicate official polygon for barrio {code}")
         g=shape(f["geometry"]); crsobj=data.get("crs") if isinstance(data,dict) else None
-        cname=str((crsobj or {}).get("properties",{}).get("name","")); m=re.search(r"EPSG(?::|::|/)(\\d+)$",cname,re.I)
+        cname=str((crsobj or {}).get("properties",{}).get("name","")); m=re.search(r"EPSG(?::|::|/)(\d+)$",cname,re.I)
         if m: src=f"EPSG:{m.group(1)}"
         else:
             x0,y0,x1,y1=g.bounds
