@@ -1,0 +1,146 @@
+name: F21 ICGC official 25cm DTM 500m sample download
+on:
+  push:
+    branches:
+      - work/f21-full-scene-integration-20261211
+    paths:
+      - ".github/workflows/f21-icgc-dtm-500m-sample.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  download-sample:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install pinned Playwright and Chromium
+        run: |
+          npm init -y
+          npm install --no-audit --no-fund playwright@1.58.0
+          npx playwright install --with-deps chromium
+      - name: Select a bounded 500 m square and download the official DTM GeoTIFF
+        run: |
+          set -euo pipefail
+          mkdir -p output/F21_ICGC_DTM_500M_SAMPLE
+          cat > /tmp/download-sample.cjs <<'JS'
+          const { chromium } = require(process.cwd() + "/node_modules/playwright");
+          const fs = require("fs");
+          const crypto = require("crypto");
+          (async () => {
+            const browser = await chromium.launch({headless:true,args:["--no-sandbox"]});
+            const context = await browser.newContext({viewport:{width:1440,height:1100},acceptDownloads:true});
+            const page = await context.newPage();
+            const requests=[];
+            const responses=[];
+            page.on("request",r=>requests.push({url:r.url(),method:r.method(),type:r.resourceType()}));
+            page.on("response",r=>responses.push({url:r.url(),status:r.status(),contentType:r.headers()["content-type"]||null,contentLength:r.headers()["content-length"]||null}));
+            try {
+              await page.goto("https://visors.icgc.cat/appdownloads/",{waitUntil:"networkidle",timeout:120000});
+              await page.waitForTimeout(1500);
+              const deny=page.locator('a[aria-label="deny cookies"]');
+              if(await deny.count()) await deny.click();
+              await page.locator('a[href="#maintabs-1"]').click();
+              await page.waitForTimeout(800);
+              await page.locator('a[href="#tabsfme-3"]').click();
+              await page.waitForTimeout(1200);
+
+              const coords={
+                xminfme:"429750",xmaxfme:"430250",
+                yminfme:"4581350",ymaxfme:"4581850"
+              };
+              for(const [id,value] of Object.entries(coords)){
+                const field=page.locator("#"+id);
+                await field.waitFor({state:"visible",timeout:15000});
+                await field.fill(value);
+                await field.press("Tab");
+              }
+              await page.locator('input[name="dwlElevationsSerieFme"][value="171"]').check({force:true});
+              await page.locator('input[name="dwlFormatFme"][value="tif"]').check({force:true});
+              await page.waitForTimeout(2500);
+
+              const state=await page.evaluate(()=>{
+                const ids=["xminfme","xmaxfme","yminfme","ymaxfme"];
+                const coords=Object.fromEntries(ids.map(id=>[id,document.getElementById(id)?.value||null]));
+                const button=document.getElementById("btnDescFme");
+                const body=document.body?.innerText||"";
+                return {
+                  coords,
+                  selectedProduct:document.querySelector('input[name="dwlElevationsSerieFme"]:checked')?.value||null,
+                  selectedFormat:document.querySelector('input[name="dwlFormatFme"]:checked')?.value||null,
+                  buttonClass:button?.className||null,
+                  buttonDisabled:!!button?.classList.contains("downloadButtonDisabled"),
+                  areaTooLarge:body.includes("Àrea massa gran per al producte seleccionat"),
+                  areaTooSmall:body.includes("Àrea massa petita per al producte seleccionat"),
+                  visibleStatus:body.split("\n").filter(x=>/Àrea massa|Descarregar|error/i.test(x)).slice(-10)
+                };
+              });
+              fs.writeFileSync("output/F21_ICGC_DTM_500M_SAMPLE/pre_download_state.json",JSON.stringify(state,null,2)+"\n");
+              await page.screenshot({path:"output/F21_ICGC_DTM_500M_SAMPLE/configured_500m_area.png",fullPage:true,timeout:60000});
+              if(state.coords.xminfme!=="429750"||state.coords.xmaxfme!=="430250"||state.coords.yminfme!=="4581350"||state.coords.ymaxfme!=="4581850")
+                throw new Error("Portal did not retain the exact 500 m pilot window coordinates.");
+              if(state.selectedProduct!=="171"||state.selectedFormat!=="tif")
+                throw new Error("The official 25 cm AMB DTM / GeoTIFF selection is not active.");
+              if(state.buttonDisabled||state.areaTooLarge||state.areaTooSmall)
+                throw new Error("The portal rejected the bounded 500 m sample area: "+JSON.stringify(state));
+
+              const [download]=await Promise.all([
+                page.waitForEvent("download",{timeout:300000}),
+                page.locator("#btnDescFme").click()
+              ]);
+              const suggested=download.suggestedFilename();
+              const ext=(suggested.match(/\.[A-Za-z0-9.]+$/)||[".bin"])[0];
+              const target="output/F21_ICGC_DTM_500M_SAMPLE/official_dtm_500m"+ext;
+              await download.saveAs(target);
+              const failure=await download.failure();
+              if(failure) throw new Error("ICGC download failed: "+failure);
+              const stat=fs.statSync(target);
+              if(stat.size===0) throw new Error("The downloaded sample is empty.");
+              if(stat.size>150*1024*1024){
+                fs.unlinkSync(target);
+                throw new Error("The portal returned more than 150 MiB for a 500 m sample; removed the oversized file and stopped.");
+              }
+              const hash=crypto.createHash("sha256").update(fs.readFileSync(target)).digest("hex");
+              await page.waitForTimeout(1500);
+              await page.screenshot({path:"output/F21_ICGC_DTM_500M_SAMPLE/after_download.png",fullPage:true,timeout:60000});
+              const report={
+                status:"SAMPLE_DOWNLOADED",
+                product:"Model d'Elevacions del Terreny Lidar AMB 25cm 2022",
+                product_id:"171",
+                format:"GeoTIFF",
+                format_id:"tif",
+                crs:"EPSG:25831",
+                bbox_epsg25831:[429750,4581350,430250,4581850],
+                width_m:500,height_m:500,
+                suggested_filename:suggested,
+                saved_file:target,
+                bytes:stat.size,
+                sha256:hash,
+                download_failure:failure,
+                final_url:page.url(),
+                request_count:requests.length,
+                response_count:responses.length,
+                download_requests:requests.filter(x=>/download|fme|dwl|zip|tif/i.test(x.url)),
+                download_responses:responses.filter(x=>/download|fme|dwl|zip|tif/i.test(x.url))
+              };
+              fs.writeFileSync("output/F21_ICGC_DTM_500M_SAMPLE/download_report.json",JSON.stringify(report,null,2)+"\n");
+              fs.writeFileSync("output/F21_ICGC_DTM_500M_SAMPLE/network.json",JSON.stringify({requests,responses},null,2)+"\n");
+              console.log("F21_ICGC_DTM_500M_DOWNLOAD",JSON.stringify(report));
+            } finally {
+              await browser.close();
+            }
+          })().catch(e=>{console.error(e);process.exit(1);});
+          JS
+          node /tmp/download-sample.cjs
+      - name: Upload bounded official DTM sample
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-AMB-25CM-DTM-500M-SAMPLE-20261211
+          path: output/F21_ICGC_DTM_500M_SAMPLE/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
