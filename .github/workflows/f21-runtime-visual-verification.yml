@@ -62,6 +62,7 @@ jobs:
       - name: Validate source manifests and prepare browser-ready terrain and orthophoto
         run: |
           set -euo pipefail
+          python -m pip install --disable-pip-version-check --no-cache-dir Pillow==11.1.0
           mkdir -p runtime/f21-pilot/public/data/F21_LIDAR_PILOT runtime/f21-pilot/public/imagery
           python - <<'PY'
           from pathlib import Path
