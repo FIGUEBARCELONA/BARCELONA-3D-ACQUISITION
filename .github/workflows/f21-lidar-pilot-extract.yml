@@ -18,8 +18,8 @@ jobs:
         with:
           name: F21-ICGC-LAZ-ORIGINALS-VERIFIED-2021-2023
           run-id: 48787063062
-          github-token: \${{ github.token }}
-          repository: \${{ github.repository }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
           path: source/laz
 
       - name: Download validated F21 geometry report
@@ -27,8 +27,8 @@ jobs:
         with:
           name: F21-ThreeJS-geometry-final-20261211
           run-id: 48784219200
-          github-token: \${{ github.token }}
-          repository: \${{ github.repository }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
           path: source/geometry
 
       - name: Download official ICGC tile index
@@ -36,8 +36,8 @@ jobs:
         with:
           name: F21-ICGC-tile-index-evidence
           run-id: 48781898681
-          github-token: \${{ github.token }}
-          repository: \${{ github.repository }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
           path: source/index
 
       - name: Set up Python
