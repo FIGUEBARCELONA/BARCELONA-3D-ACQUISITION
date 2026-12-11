@@ -1,0 +1,338 @@
+name: F21 full-scene LiDAR terrain and ICGC orthophoto integration
+on:
+  push:
+    branches:
+      - work/f21-full-scene-integration-20261211
+    paths:
+      - ".github/workflows/f21-full-scene-runtime-integration.yml"
+      - "runtime/f21-pilot/**"
+      - "scripts/f21/**"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build-and-visual-verify-full-scene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout full-scene integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: work/f21-full-scene-integration-20261211
+
+      - name: Download validated original municipal geometry
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ThreeJS-geometry-final-20261211
+          run-id: 48784219200
+          github-token: \${{ github.token }}
+          repository: \${{ github.repository }}
+          path: runtime/f21-pilot/public
+
+      - name: Download four previously verified original LAZ cells
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ICGC-LAZ-ORIGINALS-VERIFIED-2021-2023
+          run-id: 48787063062
+          github-token: \${{ github.token }}
+          repository: \${{ github.repository }}
+          path: source/laz_originals
+
+      - name: Download eight additional verified original LAZ cells and twelve-cell manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ICGC-LAZ-ADDITIONAL-8-TILES-VERIFIED-2021-2023
+          run-id: 48815077971
+          github-token: \${{ github.token }}
+          repository: \${{ github.repository }}
+          path: source/laz_additional
+
+      - name: Download pilot LiDAR terrain and high-resolution local detail sources
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-LIDAR-PILOT-GROUND-TIN-AND-POINTS
+          run-id: 48790802607
+          github-token: \${{ github.token }}
+          repository: \${{ github.repository }}
+          path: source/lidar_pilot
+
+      - name: Download original pilot ICGC orthophoto
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ORTHOPHOTO-PILOT-ICGC-WMS-10CM
+          run-id: 48791565972
+          github-token: \${{ github.token }}
+          repository: \${{ github.repository }}
+          path: source/ortho_pilot
+
+      - name: Resolve verified full-scene orthophoto runtime artifact
+        id: full_ortho
+        env:
+          GH_TOKEN: \${{ github.token }}
+        run: |
+          set -euo pipefail
+          metadata="$(gh api "repos/\${GITHUB_REPOSITORY}/actions/artifacts/16537177746")"
+          if ! jq -e '.expired == false' <<<"$metadata" >/dev/null; then
+            echo "The original full-scene orthophoto preview artifact is expired or unavailable."
+            exit 1
+          fi
+          run_id="$(jq -r '.workflow_run.id' <<<"$metadata")"
+          name="$(jq -r '.name' <<<"$metadata")"
+          if [ -z "$run_id" ] || [ "$run_id" = "null" ] || [ -z "$name" ] || [ "$name" = "null" ]; then
+            echo "Could not resolve the original full-scene orthophoto artifact metadata."
+            exit 1
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "Resolved orthophoto artifact $name from run $run_id"
+
+      - name: Download original full-scene ICGC orthophoto runtime preview
+        uses: actions/download-artifact@v4
+        with:
+          name: \${{ steps.full_ortho.outputs.name }}
+          run-id: \${{ steps.full_ortho.outputs.run_id }}
+          github-token: \${{ github.token }}
+          repository: \${{ github.repository }}
+          path: source/ortho_full_scene
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned geospatial and raster dependencies
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir \
+            laspy==2.6.1 lazrs==0.7.0 numpy==2.1.3 pyproj==3.7.0 \
+            scipy==1.15.2 Pillow==11.1.0
+
+      - name: Preserve the pilot high-resolution terrain and orthophoto detail assets
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          import json, shutil
+          from PIL import Image
+
+          lidar = Path("source/lidar_pilot")
+          ortho = Path("source/ortho_pilot")
+          lidar_manifest = lidar / "F21_LIDAR_PILOT_MANIFEST.json"
+          ortho_manifest = ortho / "F21_ORTHOPHOTO_PILOT_MANIFEST.json"
+          L = json.loads(lidar_manifest.read_text())
+          O = json.loads(ortho_manifest.read_text())
+          if L.get("status") != "COMPLETE" or O.get("status") != "COMPLETE":
+              raise SystemExit("The original pilot detail sources are not COMPLETE.")
+          if L.get("source_crs") != "EPSG:25831" or O.get("crs") != "EPSG:25831":
+              raise SystemExit("Pilot detail sources are not both EPSG:25831.")
+
+          public = Path("runtime/f21-pilot/public")
+          lidar_out = public / "data/F21_LIDAR_PILOT"
+          imagery_out = public / "imagery"
+          lidar_out.mkdir(parents=True, exist_ok=True)
+          imagery_out.mkdir(parents=True, exist_ok=True)
+          for name in (
+              "terrain_positions.f32",
+              "terrain_indices.u32",
+              "lidar_sample_positions.f32",
+              "lidar_sample_rgb.u8",
+              "lidar_sample_class.u8",
+          ):
+              source = lidar / name
+              if not source.is_file():
+                  raise SystemExit(f"Missing original pilot detail buffer: {source}")
+              shutil.copy2(source, lidar_out / name)
+          shutil.copy2(lidar_manifest, lidar_out / lidar_manifest.name)
+
+          source_image = ortho / "orthophoto_pilot_10cm.png"
+          if not source_image.is_file():
+              raise SystemExit("Missing original 10 cm/pixel pilot orthophoto mosaic.")
+          image = Image.open(source_image).convert("RGB")
+          image.thumbnail((4600, 5500), Image.Resampling.LANCZOS)
+          preview = imagery_out / "orthophoto_pilot_20cm_preview.jpg"
+          image.save(preview, "JPEG", quality=94, subsampling=0, optimize=True)
+          shutil.copy2(ortho_manifest, imagery_out / ortho_manifest.name)
+          print(json.dumps({
+              "pilot_lidar_status": L["status"],
+              "pilot_ground_vertices": L["ground_vertex_count_unique_xy"],
+              "pilot_ground_triangles": L["terrain"]["triangle_count"],
+              "pilot_orthophoto_source_dimensions": O["mosaic_dimensions_pixels"],
+              "pilot_runtime_preview_dimensions": list(image.size),
+              "pilot_runtime_preview_bytes": preview.stat().st_size,
+              "pilot_high_resolution_detail_preserved": True,
+          }, ensure_ascii=False))
+          PY
+
+      - name: Build full-extent terrain from all twelve original LAZ cells
+        timeout-minutes: 120
+        run: |
+          set -euo pipefail
+          coverage_manifest="$(find source/laz_additional -type f -name F21_ICGC_LAZ_FULL_SCENE_COVERAGE_MANIFEST.json -print -quit)"
+          if [ -z "$coverage_manifest" ]; then
+            echo "The twelve-cell original LiDAR coverage manifest is missing."
+            exit 1
+          fi
+          python scripts/f21/build_full_scene_terrain.py \
+            --geometry-report runtime/f21-pilot/public/reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json \
+            --coverage-manifest "$coverage_manifest" \
+            --old-laz-root source/laz_originals \
+            --new-laz-root source/laz_additional \
+            --orthophoto-root source/ortho_full_scene \
+            --output-root runtime/f21-pilot/public/data/F21_LIDAR_FULL_SCENE \
+            --cell-size-m 2 \
+            --max-triangle-edge-m 5 \
+            --partition-halo-m 10 \
+            --point-sample-stride 100
+
+      - name: Verify source-backed full-scene terrain and retained pilot detail
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const publicRoot = "runtime/f21-pilot/public";
+          const geometryPath = path.join(publicRoot, "reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json");
+          const terrainRoot = path.join(publicRoot, "data/F21_LIDAR_FULL_SCENE");
+          const terrainPath = path.join(terrainRoot, "F21_LIDAR_FULL_SCENE_MANIFEST.json");
+          const orthoPath = path.join(publicRoot, "imagery/F21_ORTHOPHOTO_FULL_SCENE_MANIFEST.json");
+          const geometry = JSON.parse(fs.readFileSync(geometryPath, "utf8"));
+          const terrain = JSON.parse(fs.readFileSync(terrainPath, "utf8"));
+          const ortho = JSON.parse(fs.readFileSync(orthoPath, "utf8"));
+          if (geometry.status !== "COMPLETE" || geometry.building_meshes?.length !== 4 || geometry.topography_lines?.length !== 10) {
+            throw new Error("The four original municipal packages or ten DGN layers are incomplete.");
+          }
+          if (terrain.status !== "COMPLETE" || terrain.complete !== true || terrain.crs !== "EPSG:25831" ||
+              terrain.source_coverage?.required_tile_count !== 12 || terrain.source_coverage?.tiles?.length !== 12 ||
+              terrain.terrain?.mesh_tiles?.length !== 12 || terrain.terrain?.mesh_partition_count !== 12 ||
+              terrain.terrain?.synthetic_vertices_added !== 0 || terrain.terrain?.interpolated_vertices_added !== 0) {
+            throw new Error("Full-scene terrain manifest failed its structural/source checks.");
+          }
+          if (ortho.status !== "COMPLETE" || ortho.crs !== "EPSG:25831" ||
+              ortho.runtime_preview_dimensions_pixels?.width !== 6821 ||
+              ortho.runtime_preview_dimensions_pixels?.height !== 5577) {
+            throw new Error("Full-scene ICGC orthophoto manifest or runtime dimensions are invalid.");
+          }
+          for (const tile of terrain.terrain.mesh_tiles) {
+            const positions = path.join(terrainRoot, tile.positions_file);
+            const indices = path.join(terrainRoot, tile.indices_file);
+            if (fs.statSync(positions).size !== tile.vertex_count * 12 ||
+                fs.statSync(indices).size !== tile.triangle_count * 12) {
+              throw new Error("Terrain binary size/count mismatch in " + tile.id);
+            }
+          }
+          for (const name of [
+            "data/F21_LIDAR_PILOT/terrain_positions.f32",
+            "data/F21_LIDAR_PILOT/terrain_indices.u32",
+            "imagery/orthophoto_pilot_20cm_preview.jpg",
+            "imagery/orthophoto_full_scene_50cm_runtime.jpg",
+          ]) {
+            if (!fs.statSync(path.join(publicRoot, name)).isFile()) {
+              throw new Error("Missing required pilot-detail or full-scene runtime asset: " + name);
+            }
+          }
+          console.log(JSON.stringify({
+            geometry_building_packages: geometry.building_meshes.length,
+            dgn_layers: geometry.topography_lines.length,
+            full_scene_lidar_tiles: terrain.source_coverage.required_tile_count,
+            decoded_lidar_points: terrain.source_coverage.total_decoded_points,
+            class_2_ground_returns: terrain.source_coverage.total_class_2_ground_points,
+            terrain_mesh_tiles: terrain.terrain.mesh_tiles.length,
+            terrain_vertices: terrain.terrain.mesh_vertex_count_with_partition_duplicates,
+            terrain_triangles: terrain.terrain.triangle_count,
+            point_sample: terrain.point_cloud_sample.point_count,
+            orthophoto_dimensions: ortho.runtime_preview_dimensions_pixels,
+            pilot_high_resolution_detail_retained: true
+          }, null, 2));
+          NODE
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: runtime/f21-pilot/package.json
+
+      - name: Install pinned Three.js viewer dependencies
+        working-directory: runtime/f21-pilot
+        run: npm install --no-audit --no-fund
+
+      - name: Build the complete F21 Three.js scene
+        working-directory: runtime/f21-pilot
+        run: npm run build
+
+      - name: Verify the executable full-scene runtime bundle
+        run: |
+          set -euo pipefail
+          test -s runtime/f21-pilot/dist/index.html
+          test -s runtime/f21-pilot/dist/reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json
+          test -s runtime/f21-pilot/dist/data/F21_LIDAR_FULL_SCENE/F21_LIDAR_FULL_SCENE_MANIFEST.json
+          test -s runtime/f21-pilot/dist/imagery/orthophoto_full_scene_50cm_runtime.jpg
+          node - <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const root = "runtime/f21-pilot/dist/data/F21_LIDAR_FULL_SCENE";
+          const manifest = JSON.parse(fs.readFileSync(path.join(root, "F21_LIDAR_FULL_SCENE_MANIFEST.json"), "utf8"));
+          if (manifest.terrain.mesh_tiles.length !== 12) throw new Error("Runtime bundle is missing one or more full-scene terrain partitions.");
+          for (const tile of manifest.terrain.mesh_tiles) {
+            if (!fs.existsSync(path.join(root, tile.positions_file)) ||
+                !fs.existsSync(path.join(root, tile.indices_file))) {
+              throw new Error("Runtime bundle is missing mesh data for " + tile.id);
+            }
+          }
+          console.log("F21_FULL_SCENE_RUNTIME_BUNDLE_OK", JSON.stringify({
+            mesh_partitions: manifest.terrain.mesh_tiles.length,
+            vertices: manifest.terrain.mesh_vertex_count_with_partition_duplicates,
+            triangles: manifest.terrain.triangle_count,
+            point_sample: manifest.point_cloud_sample.point_count
+          }));
+          NODE
+
+      - name: Install Playwright and Chromium
+        run: |
+          mkdir -p /tmp/f21-visual
+          npm install --prefix /tmp/f21-visual --no-audit --no-fund playwright pngjs
+          node /tmp/f21-visual/node_modules/playwright/cli.js install --with-deps chromium
+
+      - name: Start the built full-scene runtime
+        run: |
+          python3 -m http.server 8765 --directory runtime/f21-pilot/dist >/tmp/f21-full-scene-http.log 2>&1 &
+          echo $! >/tmp/f21-full-scene-http.pid
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8765/ >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/f21-full-scene-http.log
+          exit 1
+
+      - name: Render and verify the full scene in Chromium
+        timeout-minutes: 20
+        run: |
+          NODE_PATH=/tmp/f21-visual/node_modules node scripts/f21/verify_full_scene_runtime.cjs
+
+      - name: Upload executable F21 full-scene runtime
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ThreeJS-FULL-SCENE-RUNTIME-20261211
+          path: runtime/f21-pilot/dist/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
+
+      - name: Upload full-scene Chromium visual evidence and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ThreeJS-FULL-SCENE-VISUAL-VERIFICATION-20261211
+          path: |
+            /tmp/F21_FULL_SCENE_VISUAL_VERIFICATION.png
+            /tmp/F21_FULL_SCENE_TERRAIN_HIDDEN.png
+            /tmp/F21_FULL_SCENE_TERRAIN_ONLY.png
+            /tmp/F21_FULL_SCENE_ALL_TEN_TOPOGRAPHY_LAYERS.png
+            /tmp/F21_FULL_SCENE_PLANIMETRIC_2D_ONLY.png
+            /tmp/F21_FULL_SCENE_LIDAR_POINTS.png
+            /tmp/F21_FULL_SCENE_VISUAL_VERIFICATION.json
+            /tmp/f21-full-scene-http.log
+            runtime/f21-pilot/public/data/F21_LIDAR_FULL_SCENE/F21_LIDAR_FULL_SCENE_MANIFEST.json
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
