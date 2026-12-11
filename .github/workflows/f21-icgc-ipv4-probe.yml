@@ -27,6 +27,60 @@ jobs:
             if [ -f /tmp/direct_probe.bin ]; then file /tmp/direct_probe.bin; wc -c /tmp/direct_probe.bin; rm -f /tmp/direct_probe.bin; fi
           done
 
+
+      - name: Inspect ICGC download portal for direct data export API
+        run: |
+          set -e
+          mkdir -p /tmp/icgc-portal
+          curl -4 -fL --connect-timeout 10 --max-time 90 --silent --show-error \
+            "https://visors.icgc.cat/appdownloads/?c=fmevtld" \
+            -o /tmp/icgc-portal/index.html
+          python3 - <<'PY'
+          from html.parser import HTMLParser
+          from urllib.parse import urljoin
+          from pathlib import Path
+          import re, urllib.request
+          root = "https://visors.icgc.cat/appdownloads/?c=fmevtld"
+          html = Path("/tmp/icgc-portal/index.html").read_text(errors="replace")
+          class Parser(HTMLParser):
+              def __init__(self):
+                  super().__init__(); self.scripts=[]; self.links=[]
+              def handle_starttag(self, tag, attrs):
+                  a=dict(attrs)
+                  if tag=="script" and a.get("src"): self.scripts.append(urljoin(root,a["src"]))
+                  if tag=="link" and a.get("href"): self.links.append(urljoin(root,a["href"]))
+          p=Parser(); p.feed(html)
+          print("HTML_BYTES",len(html))
+          print("SCRIPT_URLS",*p.scripts,sep="\\n")
+          print("LINK_URLS",*p.links[:20],sep="\\n")
+          out=Path("/tmp/icgc-portal")
+          for i,url in enumerate(p.scripts):
+              try:
+                  req=urllib.request.Request(url,headers={"User-Agent":"F21-ICGC-Portal-Inspection/1.0"})
+                  data=urllib.request.urlopen(req,timeout=45).read()
+                  name=f"script_{i:02d}.js"
+                  (out/name).write_bytes(data)
+                  text=data.decode("utf-8","replace")
+                  print("SCRIPT",name,"BYTES",len(data),"URL",url)
+                  for term in ("download","descarregar","getfile","laz","geotiff","export","appdownloads","api/"):
+                      hits=[m.start() for m in re.finditer(term,text,re.I)]
+                      for pos in hits[:12]:
+                          print("MATCH",term,text[max(0,pos-180):pos+360].replace("\\n"," ")[:600])
+              except Exception as e:
+                  print("SCRIPT_FETCH_FAILED",url,repr(e))
+          PY
+          echo "PORTAL_FILES"
+          find /tmp/icgc-portal -maxdepth 1 -type f -printf "%f %s bytes\\n"
+      - name: Preserve ICGC service and portal probe evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-service-probe-evidence
+          path: /tmp/icgc-portal/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
+
       - name: Retrieve official WMS capabilities and test raster exports
         run: |
           set +e
