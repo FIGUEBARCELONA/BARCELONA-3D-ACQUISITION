@@ -351,6 +351,175 @@ async function loadLidarAndOrthophoto() {
   };
 }
 
+async function loadFullSceneLidarAndOrthophoto() {
+  const base = new URL("data/F21_LIDAR_FULL_SCENE/", assetBase);
+  const imageryBase = new URL("imagery/", assetBase);
+  const manifest = await fetchJson(new URL("F21_LIDAR_FULL_SCENE_MANIFEST.json", base).href);
+  const orthoManifest = await fetchJson(new URL("F21_ORTHOPHOTO_FULL_SCENE_MANIFEST.json", imageryBase).href);
+  if (manifest.status !== "COMPLETE" || manifest.complete !== true || orthoManifest.status !== "COMPLETE") {
+    throw new Error("Els manifests de LiDAR i ortofoto de tota l'escena no estan complets.");
+  }
+  if (manifest.crs !== "EPSG:25831" || orthoManifest.crs !== "EPSG:25831") {
+    throw new Error("El CRS de la superfície i de l'ortofoto no és EPSG:25831.");
+  }
+  const sourceOrigin = manifest.scene_origin_wcs;
+  if (!Array.isArray(sourceOrigin) || sourceOrigin.length !== 3 ||
+      sourceOrigin.some((v, i) => Math.abs(v - sceneOrigin[i]) > 0.02)) {
+    throw new Error("L'origen WCS del terreny complet no coincideix amb la geometria municipal.");
+  }
+  const meshTiles = manifest.terrain?.mesh_tiles || [];
+  if (meshTiles.length !== 12 || manifest.terrain.mesh_partition_count !== 12) {
+    throw new Error("El TIN de tota l'escena no conté les dotze particions territorials esperades.");
+  }
+  const orthoBounds = orthoManifest.mosaic_bbox_snapped_0_25m;
+  const orthoDimensions = orthoManifest.runtime_preview_dimensions_pixels;
+  if (!orthoBounds || !orthoDimensions ||
+      !Number.isFinite(orthoBounds.xmin) || !Number.isFinite(orthoBounds.ymin) ||
+      !Number.isFinite(orthoBounds.xmax) || !Number.isFinite(orthoBounds.ymax)) {
+    throw new Error("Falten els límits georeferenciats de l'ortofoto completa.");
+  }
+  const imageAspect = (orthoBounds.xmax - orthoBounds.xmin) / (orthoBounds.ymax - orthoBounds.ymin);
+  const pixelAspect = orthoDimensions.width / orthoDimensions.height;
+  if (Math.abs(imageAspect - pixelAspect) > 0.002) {
+    throw new Error("La proporció de píxel de l'ortofoto completa no concorda amb el bbox georeferenciat.");
+  }
+  const textureUrl = new URL(manifest.orthophoto.runtime_preview_file, imageryBase).href;
+  const texture = await new THREE.TextureLoader().loadAsync(textureUrl);
+  if (texture.image.width !== orthoDimensions.width || texture.image.height !== orthoDimensions.height) {
+    throw new Error("Les dimensions reals de la textura no coincideixen amb el manifest ICGC.");
+  }
+  if (renderer.capabilities.maxTextureSize < Math.max(texture.image.width, texture.image.height)) {
+    throw new Error("La textura completa supera la mida màxima de textura del dispositiu WebGL.");
+  }
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+
+  const terrainGroup = new THREE.Group();
+  terrainGroup.name = "Terreny TIN complet derivat de les dotze cel·les LiDAR ICGC";
+  worldGroup.add(terrainGroup);
+  const terrainMaterial = new THREE.MeshBasicMaterial({
+    map: texture,
+    side: THREE.DoubleSide,
+    toneMapped: false
+  });
+  let totalVertices = 0;
+  let totalTriangles = 0;
+  let uvMinU = Infinity, uvMinV = Infinity, uvMaxU = -Infinity, uvMaxV = -Infinity;
+
+  for (const tile of meshTiles) {
+    const [positionsBuffer, indicesBuffer] = await Promise.all([
+      fetchBuffer(new URL(tile.positions_file, base).href),
+      fetchBuffer(new URL(tile.indices_file, base).href)
+    ]);
+    const positions = new Float32Array(positionsBuffer);
+    const indices = new Uint32Array(indicesBuffer);
+    if (positions.length % 3 !== 0 || indices.length % 3 !== 0 ||
+        positions.length / 3 !== tile.vertex_count ||
+        indices.length / 3 !== tile.triangle_count ||
+        indices.length === 0) {
+      throw new Error("Buffers de terreny invàlids a la partició " + tile.id);
+    }
+    const uv = new Float32Array((positions.length / 3) * 2);
+    for (let i = 0; i < positions.length; i += 3) {
+      const east = positions[i] + sceneOrigin[0];
+      const north = positions[i + 1] + sceneOrigin[1];
+      const u = (east - orthoBounds.xmin) / (orthoBounds.xmax - orthoBounds.xmin);
+      const v = (north - orthoBounds.ymin) / (orthoBounds.ymax - orthoBounds.ymin);
+      const uvIndex = (i / 3) * 2;
+      uv[uvIndex] = u;
+      uv[uvIndex + 1] = v;
+      uvMinU = Math.min(uvMinU, u);
+      uvMinV = Math.min(uvMinV, v);
+      uvMaxU = Math.max(uvMaxU, u);
+      uvMaxV = Math.max(uvMaxV, v);
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geometry, terrainMaterial);
+    mesh.name = "Terreny LiDAR " + tile.id;
+    mesh.frustumCulled = true;
+    terrainGroup.add(mesh);
+    totalVertices += positions.length / 3;
+    totalTriangles += indices.length / 3;
+  }
+
+  if (uvMinU < -0.002 || uvMinV < -0.002 || uvMaxU > 1.002 || uvMaxV > 1.002) {
+    throw new Error("Les coordenades UV del TIN complet queden fora de l'ortofoto ICGC.");
+  }
+  if (totalVertices !== manifest.terrain.mesh_vertex_count_with_partition_duplicates ||
+      totalTriangles !== manifest.terrain.triangle_count) {
+    throw new Error("Els recomptes reals dels buffers TIN no coincideixen amb el manifest complet.");
+  }
+  addLayerControl(
+    "Terreny LiDAR complet + ortofoto ICGC",
+    terrainGroup,
+    formatNumber(totalTriangles) + " tri. · textura 50 cm",
+    true
+  );
+
+  const [sampleBuffer, rgbBuffer, classBuffer] = await Promise.all([
+    fetchBuffer(new URL(manifest.point_cloud_sample.positions_file, base).href),
+    fetchBuffer(new URL(manifest.point_cloud_sample.rgb_file, base).href),
+    fetchBuffer(new URL(manifest.point_cloud_sample.classification_file, base).href)
+  ]);
+  const samplePositions = new Float32Array(sampleBuffer);
+  const sampleColors = new Uint8Array(rgbBuffer);
+  const sampleClasses = new Uint8Array(classBuffer);
+  if (samplePositions.length % 3 !== 0 ||
+      sampleColors.length !== samplePositions.length ||
+      sampleClasses.length !== samplePositions.length / 3 ||
+      samplePositions.length / 3 !== manifest.point_cloud_sample.point_count) {
+    throw new Error("Els buffers de la mostra LiDAR completa tenen recomptes inconsistents.");
+  }
+  const pointGeometry = new THREE.BufferGeometry();
+  pointGeometry.setAttribute("position", new THREE.BufferAttribute(samplePositions, 3));
+  pointGeometry.setAttribute("color", new THREE.BufferAttribute(sampleColors, 3, true));
+  pointGeometry.computeBoundingSphere();
+  const pointMaterial = new THREE.PointsMaterial({
+    size: 1.1,
+    sizeAttenuation: true,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.92,
+    depthWrite: false
+  });
+  const pointCloud = new THREE.Points(pointGeometry, pointMaterial);
+  pointCloud.name = "Mostra determinista de l'1% del núvol LiDAR original de tota l'escena";
+  worldGroup.add(pointCloud);
+  addLayerControl(
+    "Núvol de punts LiDAR complet (mostra 1%)",
+    pointCloud,
+    formatNumber(samplePositions.length / 3) + " punts",
+    false
+  );
+
+  if (new URLSearchParams(window.location.search).has("qa")) {
+    window.__F21_FIT_TERRAIN__ = () => fitCamera(terrainGroup);
+    window.__F21_FIT_SCENE__ = () => fitCamera(worldGroup);
+  }
+  return {
+    terrainVertices: totalVertices,
+    terrainTriangles: totalTriangles,
+    terrainTileCount: meshTiles.length,
+    selectedGroundVertices: manifest.terrain.selected_ground_vertices,
+    lidarSamplePoints: samplePositions.length / 3,
+    lidarSampleFraction: manifest.point_cloud_sample.fraction,
+    orthophotoTextureDimensions: { width: texture.image.width, height: texture.image.height },
+    orthophotoUvBounds: { min: [uvMinU, uvMinV], max: [uvMaxU, uvMaxV] },
+    orthophotoGeoreferencedBounds: orthoBounds,
+    orthophotoCrs: orthoManifest.crs,
+    sceneBounds: manifest.geometry_scene_bounds_epsg25831,
+    terrainSupportedAreaM2: manifest.terrain.supported_triangle_area_m2
+  };
+}
+
 function fitCamera(targetObject = worldGroup) {
   worldGroup.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(targetObject);
@@ -453,8 +622,8 @@ async function start() {
       );
     }
 
-    setProgress(96, "Carregant terreny LiDAR i ortofotografia original de l'ICGC…");
-    const surfaceSources = await loadLidarAndOrthophoto();
+    setProgress(96, "Carregant TIN LiDAR de tota l'escena i ortofotografia ICGC…");
+    const surfaceSources = await loadFullSceneLidarAndOrthophoto();
     console.info("F21_SURFACE_SOURCES_READY " + JSON.stringify(surfaceSources));
 
     byId("stat-tiles").textContent = formatNumber(report.building_meshes.length);
