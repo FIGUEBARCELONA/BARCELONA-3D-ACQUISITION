@@ -1,0 +1,96 @@
+name: F21 ICGC download portal DOM and API probe
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-icgc-appdownloads-portal-probe.yml"
+permissions:
+  contents: read
+jobs:
+  inspect-public-download-portal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install pinned Playwright
+        run: |
+          npm init -y
+          npm install --no-audit --no-fund playwright@1.51.0
+          npx playwright install --with-deps chromium
+
+      - name: Inspect ICGC public download portal controls and network endpoints
+        run: |
+          set -euo pipefail
+          mkdir -p output/F21_ICGC_APPDOWNLOADS_PROBE
+          cat > /tmp/probe.cjs <<'JS'
+          const { chromium } = require("playwright");
+          (async () => {
+            const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+            const page = await browser.newPage({ viewport: { width: 1440, height: 1100 }, acceptDownloads: true });
+            const requests = [];
+            const failed = [];
+            page.on("request", req => requests.push({
+              url: req.url(), method: req.method(), type: req.resourceType()
+            }));
+            page.on("requestfailed", req => failed.push({url:req.url(),failure:req.failure()?.errorText}));
+            page.on("response", res => {
+              if (res.status() >= 400) failed.push({url:res.url(),status:res.status()});
+            });
+            try {
+              await page.goto("https://visors.icgc.cat/appdownloads/", {
+                waitUntil: "networkidle", timeout: 120000
+              });
+              await page.waitForTimeout(5000);
+              const snapshot = await page.evaluate(() => {
+                const visible = el => {
+                  const r=el.getBoundingClientRect(),s=getComputedStyle(el);
+                  return r.width>0 && r.height>0 && s.display!=="none" && s.visibility!=="hidden";
+                };
+                const labelFor = el => {
+                  const labels=[...document.querySelectorAll("label")].filter(l=>l.htmlFor===el.id || l.contains(el));
+                  return labels.map(l=>l.innerText.trim()).filter(Boolean).join(" | ");
+                };
+                return {
+                  title:document.title,
+                  url:location.href,
+                  body_text:(document.body?.innerText||"").slice(0,18000),
+                  controls:[...document.querySelectorAll("input,select,button,textarea,[role=button],[role=combobox]")].filter(visible).map(el=>({
+                    tag:el.tagName,type:el.type||null,id:el.id||null,name:el.name||null,
+                    text:(el.innerText||el.value||"").trim().slice(0,500),
+                    placeholder:el.placeholder||null,aria:el.getAttribute("aria-label"),
+                    label:labelFor(el),checked:("checked" in el)?el.checked:null,
+                    disabled:!!el.disabled,classes:String(el.className||"").slice(0,300),
+                    options:el.tagName==="SELECT"?[...el.options].map(o=>({text:o.text,value:o.value,selected:o.selected})):undefined
+                  })),
+                  links:[...document.querySelectorAll("a[href]")].filter(visible).map(a=>({text:a.innerText.trim(),href:a.href})).slice(0,200),
+                  scripts:[...document.scripts].map(s=>s.src).filter(Boolean),
+                  iframes:[...document.querySelectorAll("iframe")].map(x=>x.src),
+                  canvases:[...document.querySelectorAll("canvas")].map(c=>({width:c.width,height:c.height,classes:c.className}))
+                };
+              });
+              await page.screenshot({path:"output/F21_ICGC_APPDOWNLOADS_PROBE/portal.png",fullPage:true,timeout:60000});
+              require("fs").writeFileSync("output/F21_ICGC_APPDOWNLOADS_PROBE/dom.json",JSON.stringify(snapshot,null,2)+"\n");
+              require("fs").writeFileSync("output/F21_ICGC_APPDOWNLOADS_PROBE/network.json",JSON.stringify({requests,failed},null,2)+"\n");
+              console.log("ICGC_APPDOWNLOADS_DOM",JSON.stringify(snapshot));
+              console.log("ICGC_APPDOWNLOADS_NETWORK",JSON.stringify({requests,failed}));
+            } finally {
+              await browser.close();
+            }
+          })().catch(e=>{console.error(e);process.exit(1);});
+          JS
+          node /tmp/probe.cjs
+
+      - name: Upload ICGC download portal probe evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-APPDOWNLOADS-PORTAL-PROBE
+          path: output/F21_ICGC_APPDOWNLOADS_PROBE/
+          if-no-files-found: warn
+          retention-days: 30
