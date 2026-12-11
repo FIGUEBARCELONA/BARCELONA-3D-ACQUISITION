@@ -1,0 +1,123 @@
+name: F21 ICGC AMB 25cm terrain GeoTIFF probe
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-icgc-mdt-25cm-wms-probe.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe-amb-25cm-dem:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download validated geometry bounds
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ThreeJS-geometry-final-20261211
+          run-id: 48784219200
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: source/geometry
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned WMS raster probe dependencies
+        run: python -m pip install --no-cache-dir requests==2.32.3 rasterio==1.4.3 numpy==2.1.3
+
+      - name: Probe official ICGC 25cm AMB terrain layer for raw elevation values
+        run: |
+          set -euo pipefail
+          mkdir -p output/F21_ICGC_AMB_25CM_DEM_PROBE
+          python - <<'PY'
+          from pathlib import Path
+          import json, math, hashlib
+          import requests
+          import numpy as np
+          import rasterio
+          from rasterio.io import MemoryFile
+          from xml.etree import ElementTree as ET
+
+          reports=list(Path("source/geometry").rglob("F21_THREEJS_GEOMETRY_REPORT.json"))
+          if len(reports)!=1: raise SystemExit(f"Expected one geometry report, found {len(reports)}")
+          geometry=json.loads(reports[0].read_text())
+          bounds=[]
+          for b in geometry["building_meshes"]:
+              g=b["geospatial_bounds"]; bounds.append((g["min"],g["max"]))
+          for l in geometry["topography_lines"]:
+              g=l["geometry"]["geospatial_bounds"]; bounds.append((g["world_min"],g["world_max"]))
+          xmin=min(x[0][0] for x in bounds); ymin=min(x[0][1] for x in bounds)
+          xmax=max(x[1][0] for x in bounds); ymax=max(x[1][1] for x in bounds)
+          cx=(xmin+xmax)/2; cy=(ymin+ymax)/2
+          half=50.0
+          bbox=[cx-half,cy-half,cx+half,cy+half]
+          endpoint="https://geoserveis.icgc.cat/servei/catalunya/elevacions-territorial/wms"
+          layer="model-elevacions-terreny-amb-lidar-25cm-2022"
+          session=requests.Session()
+          headers={"User-Agent":"F21-Barcelona-3D-source-acquisition/1.0","Accept":"image/tiff,application/xml,text/xml"}
+          cap=session.get(endpoint,params={"service":"WMS","request":"GetCapabilities","version":"1.1.1"},headers=headers,timeout=(20,120))
+          cap.raise_for_status()
+          root=ET.fromstring(cap.content)
+          layer_names=[e.text for e in root.iter() if e.tag.endswith("Name") and e.text]
+          formats=[e.text for e in root.iter() if e.tag.endswith("Format") and e.text]
+          if layer not in layer_names: raise SystemExit(f"Official AMB 25cm terrain layer not in WMS capabilities: {layer}")
+          if "image/tiff" not in formats: raise SystemExit(f"WMS does not advertise image/tiff. Formats: {formats}")
+          width=400; height=400; pixel=0.25
+          params={
+            "service":"WMS","request":"GetMap","version":"1.1.1",
+            "layers":layer,"styles":"","format":"image/tiff","transparent":"false",
+            "srs":"EPSG:25831","bbox":",".join(f"{v:.3f}" for v in bbox),
+            "width":width,"height":height
+          }
+          response=session.get(endpoint,params=params,headers=headers,timeout=(20,180))
+          response.raise_for_status()
+          raw=response.content
+          out=Path("output/F21_ICGC_AMB_25CM_DEM_PROBE")
+          (out/"amb_25cm_dem_wms_probe.tif").write_bytes(raw)
+          (out/"wms_capabilities.xml").write_bytes(cap.content)
+          with MemoryFile(raw) as mem:
+              with mem.open() as ds:
+                  arr=ds.read()
+                  valid=arr
+                  if ds.nodata is not None: valid=arr[:,arr[0]!=ds.nodata]
+                  stats=[]
+                  for i in range(ds.count):
+                      band=valid[i] if valid.ndim==2 else valid[i]
+                      finite=band[np.isfinite(band)]
+                      stats.append({
+                        "band":i+1,"dtype":ds.dtypes[i],"min":float(finite.min()) if finite.size else None,
+                        "max":float(finite.max()) if finite.size else None,
+                        "mean":float(finite.mean()) if finite.size else None,
+                        "std":float(finite.std()) if finite.size else None,
+                        "unique_sample_values":int(np.unique(finite[:min(100000,finite.size)]).size) if finite.size else 0
+                      })
+                  report={
+                    "status":"PROBED","endpoint":endpoint,"layer":layer,
+                    "crs":str(ds.crs),"dimensions":{"width":ds.width,"height":ds.height},
+                    "band_count":ds.count,"dtypes":list(ds.dtypes),"nodata":ds.nodata,
+                    "transform":list(ds.transform)[:6],
+                    "bounds":[ds.bounds.left,ds.bounds.bottom,ds.bounds.right,ds.bounds.top],
+                    "requested_bbox_epsg25831":bbox,"requested_pixel_size_m":pixel,
+                    "content_type":response.headers.get("Content-Type"),
+                    "content_length":len(raw),"sha256":hashlib.sha256(raw).hexdigest(),
+                    "band_statistics":stats,
+                    "interpretation":"Single-band float/integer values in plausible metre elevation range indicate raw elevation data; RGB/8-bit values indicate a styled WMS image and are not accepted as a DEM."
+                  }
+          (out/"F21_ICGC_AMB_25CM_DEM_PROBE.json").write_text(json.dumps(report,indent=2,ensure_ascii=False)+"\n")
+          print("F21_ICGC_AMB_25CM_DEM_PROBE_RESULT",json.dumps(report,ensure_ascii=False))
+          PY
+
+      - name: Upload official AMB DEM probe evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-AMB-25CM-DEM-WMS-PROBE
+          path: output/F21_ICGC_AMB_25CM_DEM_PROBE/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
