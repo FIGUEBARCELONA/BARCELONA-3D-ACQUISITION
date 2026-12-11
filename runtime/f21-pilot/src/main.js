@@ -128,6 +128,8 @@ async function loadBuilding(entry, material) {
     throw new Error("Buffers MESH invàlids al paquet " + entry.barrio);
   }
   const activeItems = items.filter((item) => item.vertex_count > 0);
+  const tileOrigin = entry.origin_float64;
+  if (!Array.isArray(tileOrigin) || tileOrigin.length !== 3) throw new Error("Falta l'origen WCS del paquet " + entry.barrio);
   const totalVertices = positions.length / 3 + precisionPositions.length / 3;
   const batched = new THREE.BatchedMesh(
     activeItems.length + precisionItems.length,
@@ -156,9 +158,9 @@ async function loadBuilding(entry, material) {
     const geometryId = batched.addGeometry(geometry);
     const instanceId = batched.addInstance(geometryId);
     matrix.makeTranslation(
-      item.origin_float64[0] - sceneOrigin[0],
-      item.origin_float64[1] - sceneOrigin[1],
-      item.origin_float64[2] - sceneOrigin[2]
+      item.origin_float64[0] - tileOrigin[0],
+      item.origin_float64[1] - tileOrigin[1],
+      item.origin_float64[2] - tileOrigin[2]
     );
     batched.setMatrixAt(instanceId, matrix);
     geometry.dispose();
@@ -181,15 +183,16 @@ async function loadBuilding(entry, material) {
     const zAxis = new THREE.Vector3(basis[6], basis[7], basis[8]);
     matrix.makeBasis(xAxis, yAxis, zAxis);
     matrix.setPosition(
-      precisionItem.origin_float64[0] - sceneOrigin[0],
-      precisionItem.origin_float64[1] - sceneOrigin[1],
-      precisionItem.origin_float64[2] - sceneOrigin[2]
+      precisionItem.origin_float64[0] - tileOrigin[0],
+      precisionItem.origin_float64[1] - tileOrigin[1],
+      precisionItem.origin_float64[2] - tileOrigin[2]
     );
     batched.setMatrixAt(instanceId, matrix);
     geometry.dispose();
     instanceCount++;
   }
 
+  batched.position.set(tileOrigin[0] - sceneOrigin[0], tileOrigin[1] - sceneOrigin[1], tileOrigin[2] - sceneOrigin[2]);
   batched.computeBoundingBox();
   batched.computeBoundingSphere();
   if (batched.instanceCount !== instanceCount) throw new Error("BatchedMesh ha perdut entitats del paquet " + entry.barrio);
