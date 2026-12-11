@@ -41,6 +41,68 @@ jobs:
           repository: ${{ github.repository }}
           path: runtime/f21-pilot/public
 
+      - name: Download verified LiDAR ground TIN and point sample
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-LIDAR-PILOT-GROUND-TIN-AND-POINTS
+          run-id: 48790802607
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: source/lidar
+
+      - name: Download original ICGC orthophoto mosaic
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ORTHOPHOTO-PILOT-ICGC-WMS-10CM
+          run-id: 48791565972
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: source/ortho
+
+      - name: Validate source manifests and prepare browser-ready terrain and orthophoto
+        run: |
+          set -euo pipefail
+          mkdir -p runtime/f21-pilot/public/data/F21_LIDAR_PILOT runtime/f21-pilot/public/imagery
+          python - <<'PY'
+          from pathlib import Path
+          import json, shutil, hashlib
+          from PIL import Image
+          lidar=Path("source/lidar")
+          ortho=Path("source/ortho")
+          lm=lidar/"F21_LIDAR_PILOT_MANIFEST.json"
+          om=ortho/"F21_ORTHOPHOTO_PILOT_MANIFEST.json"
+          L=json.loads(lm.read_text()); O=json.loads(om.read_text())
+          if L.get("status")!="COMPLETE" or O.get("status")!="COMPLETE":
+              raise SystemExit("LiDAR or orthophoto acquisition manifest is not COMPLETE.")
+          if L.get("source_crs")!="EPSG:25831" or O.get("crs")!="EPSG:25831":
+              raise SystemExit("LiDAR and orthophoto CRS do not match EPSG:25831.")
+          if L.get("pilot_bbox_epsg25831") is None or O.get("pilot_bbox_exact") is None:
+              raise SystemExit("Missing exact source bounds.")
+          names=["terrain_positions.f32","terrain_indices.u32","lidar_sample_positions.f32","lidar_sample_rgb.u8","lidar_sample_class.u8"]
+          out=Path("runtime/f21-pilot/public/data/F21_LIDAR_PILOT")
+          for name in names:
+              src=lidar/name
+              if not src.is_file(): raise SystemExit(f"Missing LiDAR source buffer: {src}")
+              shutil.copy2(src,out/name)
+          shutil.copy2(lm,out/"F21_LIDAR_PILOT_MANIFEST.json")
+          source_image=ortho/"orthophoto_pilot_10cm.png"
+          if not source_image.is_file(): raise SystemExit("Missing original 10cm orthophoto mosaic.")
+          image=Image.open(source_image).convert("RGB")
+          image.thumbnail((4600,5500),Image.Resampling.LANCZOS)
+          preview=Path("runtime/f21-pilot/public/imagery/orthophoto_pilot_20cm_preview.jpg")
+          image.save(preview,"JPEG",quality=94,subsampling=0,optimize=True)
+          shutil.copy2(om,Path("runtime/f21-pilot/public/imagery/F21_ORTHOPHOTO_PILOT_MANIFEST.json"))
+          print(json.dumps({
+            "lidar_status":L["status"],"lidar_terrain_vertices":L["ground_vertex_count_unique_xy"],
+            "lidar_terrain_triangles":L["terrain"]["triangle_count"],
+            "lidar_sample_points":L["lidar_visual_sample"]["sample_point_count"],
+            "orthophoto_source_dimensions":O["mosaic_dimensions_pixels"],
+            "orthophoto_source_pixel_size_m":O["nominal_pixel_size_m"],
+            "browser_preview_dimensions":list(image.size),"browser_preview_pixel_size_m":0.2,
+            "browser_preview_bytes":preview.stat().st_size
+          },indent=2))
+          PY
+
       - name: Verify all ten DGN source layers in the geometry report
         working-directory: runtime/f21-pilot
         run: |
