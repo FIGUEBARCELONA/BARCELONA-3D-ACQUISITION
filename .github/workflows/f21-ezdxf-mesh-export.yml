@@ -2,7 +2,7 @@ name: F21 ezdxf MESH extraction to Three.js
 on:
   push:
     branches:
-      - work/f21-pilot-source-recovery-20261211
+      - f21-build-paused-20261211
     paths:
       - ".github/workflows/f21-ezdxf-mesh-export.yml"
       - "scripts/f21_ezdxf_mesh_export.py"
