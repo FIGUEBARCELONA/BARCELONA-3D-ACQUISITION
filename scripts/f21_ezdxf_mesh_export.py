@@ -47,6 +47,12 @@ def polygon_normal(points):
             return n.normalize()
     return None
 
+def polygon_area2_max(points):
+    if len(points) < 3:
+        return 0.0
+    p0 = points[0]
+    return max(((points[i] - p0).cross(points[i + 1] - p0)).magnitude for i in range(1, len(points) - 1))
+
 def planarity_error(points, normal):
     if normal is None or len(points) < 4:
         return 0.0
@@ -154,6 +160,8 @@ def main():
             total_triangles = 0
             degenerate_triangles = 0
             degenerate_faces = 0
+            degenerate_face_details = []
+            untriangulable_faces = 0
             nonplanar_faces = 0
             fallback_faces = 0
             max_planarity = 0.0
@@ -161,7 +169,7 @@ def main():
             invalid_entities = 0
 
             # Pass 2: tessellate each original MESH face and emit flat-shaded triangles.
-            for entity in entities:
+            for entity_index, entity in enumerate(entities):
                 try:
                     builder = MeshBuilder.from_mesh(entity)
                     start_vertex = len(positions) // 3
@@ -170,14 +178,24 @@ def main():
                     entity_degenerate = 0
                     entity_nonplanar = 0
                     entity_fallback = 0
-                    for face in builder.faces_as_vertices():
+                    for face_index, face in enumerate(builder.faces_as_vertices()):
                         points = [as_vec3(p) for p in face]
+                        entity_faces += 1
                         if len(points) < 3:
                             degenerate_faces += 1
                             entity_degenerate += 1
+                            degenerate_face_details.append({
+                                "entity_index": entity_index,
+                                "handle": entity.dxf.get("handle"),
+                                "face_index": face_index,
+                                "layer": entity.dxf.get("layer", "0"),
+                                "vertex_count": len(points),
+                                "vertices_wcs": [[float(p.x), float(p.y), float(p.z)] for p in points],
+                                "max_area2_m2": 0.0,
+                                "reason": "SOURCE_FACE_HAS_FEWER_THAN_THREE_VERTICES",
+                            })
                             continue
                         face_size_histogram[len(points)] += 1
-                        entity_faces += 1
                         triangles, deviation, was_nonplanar = triangulate_face(points)
                         max_planarity = max(max_planarity, deviation)
                         if was_nonplanar:
@@ -188,8 +206,22 @@ def main():
                             entity_fallback += 1
                         poly_normal = polygon_normal(points)
                         if not triangles:
+                            area2_max = polygon_area2_max(points)
+                            reason = "ZERO_AREA_SOURCE_FACE" if area2_max <= DEGENERATE_AREA2_EPSILON else "SOURCE_FACE_TRIANGULATION_FAILED"
                             degenerate_faces += 1
                             entity_degenerate += 1
+                            if area2_max > DEGENERATE_AREA2_EPSILON:
+                                untriangulable_faces += 1
+                            degenerate_face_details.append({
+                                "entity_index": entity_index,
+                                "handle": entity.dxf.get("handle"),
+                                "face_index": face_index,
+                                "layer": entity.dxf.get("layer", "0"),
+                                "vertex_count": len(points),
+                                "vertices_wcs": [[float(p.x), float(p.y), float(p.z)] for p in points],
+                                "max_area2_m2": area2_max,
+                                "reason": reason,
+                            })
                             continue
                         for tri in triangles:
                             a, b, c = (as_vec3(p) for p in tri)
@@ -210,8 +242,8 @@ def main():
                                 normals.extend((normal.x, normal.y, normal.z))
                             entity_triangles += 1
                     end_vertex = len(positions) // 3
-                    if end_vertex > start_vertex:
-                        items.append({
+                    items.append({
+                            "source_entity_index": entity_index,
                             "handle": entity.dxf.get("handle"),
                             "layer": entity.dxf.get("layer", "0"),
                             "color_index": entity.dxf.get("color"),
@@ -229,7 +261,13 @@ def main():
                 except Exception as exc:
                     invalid_entities += 1
                     items.append({
+                        "source_entity_index": entity_index,
                         "handle": entity.dxf.get("handle"),
+                        "start_vertex": len(positions) // 3,
+                        "vertex_count": 0,
+                        "triangle_count": 0,
+                        "face_count": 0,
+                        "degenerate_count": 0,
                         "layer": entity.dxf.get("layer", "0"),
                         "status": "ENTITY_EXPORT_FAILED",
                         "error": repr(exc),
@@ -290,6 +328,8 @@ def main():
                     "triangle_count": total_triangles,
                     "degenerate_triangles": degenerate_triangles,
                     "degenerate_faces": degenerate_faces,
+                    "degenerate_face_details": degenerate_face_details,
+                    "untriangulable_faces": untriangulable_faces,
                     "nonplanar_faces": nonplanar_faces,
                     "fan_fallback_faces": fallback_faces,
                     "max_planarity_error_m": max_planarity,
@@ -303,13 +343,19 @@ def main():
             meta["exported_geometry"]["items_sha256"] = sha256_file(items_path)
             meta_path = out_dir / "mesh_meta.json"
             meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            meta["exported_geometry"]["meta_sha256"] = sha256_file(meta_path)
-
             status = "MESH_BUFFERS_PREPARED"
-            if invalid_entities or degenerate_triangles or degenerate_faces:
-                status = "PARTIAL_MESH_BUFFERS"
+            zero_area_faces_only = (
+                degenerate_faces == len(degenerate_face_details)
+                and all(x.get("max_area2_m2", 0.0) <= DEGENERATE_AREA2_EPSILON for x in degenerate_face_details)
+            )
             if subdivision_histogram.get(0, 0) != len(entities):
                 status = "SUBDIVISION_PENDING"
+            elif invalid_entities or degenerate_triangles or nonplanar_faces or fallback_faces or untriangulable_faces:
+                status = "PARTIAL_MESH_BUFFERS"
+            elif degenerate_faces and zero_area_faces_only:
+                status = "MESH_BUFFERS_PREPARED_WITH_ZERO_AREA_FACES_OMITTED"
+            elif degenerate_faces:
+                status = "PARTIAL_MESH_BUFFERS"
             entry.update({
                 "status": status,
                 "mesh_entity_count": len(entities),
@@ -319,6 +365,8 @@ def main():
                 "vertex_count": len(positions) // 3,
                 "degenerate_triangles": degenerate_triangles,
                 "degenerate_faces": degenerate_faces,
+                "zero_area_faces_omitted": sum(1 for x in degenerate_face_details if x.get("max_area2_m2", 0.0) <= DEGENERATE_AREA2_EPSILON),
+                "untriangulable_faces": untriangulable_faces,
                 "nonplanar_faces": nonplanar_faces,
                 "fan_fallback_faces": fallback_faces,
                 "max_planarity_error_m": max_planarity,
@@ -346,7 +394,9 @@ def main():
             del doc
         gc.collect()
 
-    ready = sum(1 for x in report["building_meshes"] if x["status"] == "MESH_BUFFERS_PREPARED")
+    ready_statuses = {"MESH_BUFFERS_PREPARED", "MESH_BUFFERS_PREPARED_WITH_ZERO_AREA_FACES_OMITTED"}
+    ready = sum(1 for x in report["building_meshes"] if x["status"] in ready_statuses)
+    zero_area_faces_omitted = sum(x.get("zero_area_faces_omitted", 0) for x in report["building_meshes"])
     lines_ready = sum(1 for x in report.get("topography_lines", []) if x.get("status") == "THREEJS_LINES_READY")
     report["pipeline"]["building_mesh_reader"] = f"ezdxf {ezdxf.__version__}"
     report["pipeline"]["building_mesh_export"] = "WCS MESH faces tessellated to non-indexed flat-shaded triangle buffers"
@@ -354,6 +404,7 @@ def main():
     report["summary"] = {
         "building_packages_expected": 4,
         "building_packages_buffers_prepared": ready,
+        "zero_area_source_faces_omitted": zero_area_faces_omitted,
         "topography_dgn_expected": 10,
         "topography_dgn_threejs_lines_ready": lines_ready,
         "total_buffers_written": sum(
