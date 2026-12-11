@@ -1,0 +1,33 @@
+name: F21 ICGC download portal source capture
+on:
+  push:
+    branches:
+      - work/f21-full-scene-integration-20261211
+    paths:
+      - ".github/workflows/f21-icgc-appdownloads-source-capture.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Capture the public portal HTML and exact client-side handlers
+        run: |
+          set -euo pipefail
+          mkdir -p output/F21_ICGC_APPDOWNLOADS_SOURCE
+          base="https://visors.icgc.cat/appdownloads"
+          curl -fsSL --connect-timeout 20 --max-time 60 "$base/" -o output/F21_ICGC_APPDOWNLOADS_SOURCE/index.html
+          for file in customFunctions251126.js downloads300926.js controlsChangeRadioSerie070426.js params.js; do
+            curl -fsSL --connect-timeout 20 --max-time 60 "$base/lib/$file" -o "output/F21_ICGC_APPDOWNLOADS_SOURCE/$file"
+          done
+          sha256sum output/F21_ICGC_APPDOWNLOADS_SOURCE/* > output/F21_ICGC_APPDOWNLOADS_SOURCE/SHA256SUMS.txt
+          grep -n -E "windowHelpImport|fileupload|xminfme|xmaxfme|yminfme|ymaxfme|handleRadSerieElevcionsFME|btnDescFme|downloadButtonDisabled|dwlElevationsSerieFme|dwlFormatFme|area" output/F21_ICGC_APPDOWNLOADS_SOURCE/*.js > output/F21_ICGC_APPDOWNLOADS_SOURCE/RELEVANT_HANDLERS.txt || true
+      - name: Upload public portal implementation evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-APPDOWNLOADS-SOURCE-CAPTURE
+          path: output/F21_ICGC_APPDOWNLOADS_SOURCE/
+          if-no-files-found: error
+          retention-days: 30
