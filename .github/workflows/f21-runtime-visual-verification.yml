@@ -94,7 +94,7 @@ jobs:
       - name: Install Playwright visual test runner
         run: |
           mkdir -p /tmp/f21-visual
-          npm install --prefix /tmp/f21-visual --no-audit --no-fund playwright
+          npm install --prefix /tmp/f21-visual --no-audit --no-fund playwright pngjs
           node /tmp/f21-visual/node_modules/playwright/cli.js install --with-deps chromium
 
       - name: Start local static server
@@ -166,7 +166,6 @@ jobs:
                   webgl_context: webgl
                 };
               });
-              await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
               await page.waitForTimeout(500);
               await page.screenshot({
                 path: "/tmp/F21_PILOT_VISUAL_VERIFICATION.png",
@@ -227,7 +226,20 @@ jobs:
                 animations: "disabled",
                 caret: "hide"
               });
-              const report = { result, toggleResults, allTenState, planimetricOnlyState, browser: await browser.version(), console_errors: errors };
+              const { PNG } = require("/tmp/f21-visual/node_modules/pngjs");
+              const defaultImage = PNG.sync.read(fs.readFileSync("/tmp/F21_PILOT_VISUAL_VERIFICATION.png"));
+              const planimetricImage = PNG.sync.read(fs.readFileSync("/tmp/F21_PILOT_PLANIMETRIC_2D_LAYERS_ONLY.png"));
+              if (defaultImage.width !== planimetricImage.width || defaultImage.height !== planimetricImage.height) {
+                throw new Error("Visual comparison screenshots have different dimensions.");
+              }
+              let visualDiffPixels = 0;
+              for (let i = 0; i < defaultImage.data.length; i += 4) {
+                const delta = Math.abs(defaultImage.data[i] - planimetricImage.data[i]) +
+                  Math.abs(defaultImage.data[i + 1] - planimetricImage.data[i + 1]) +
+                  Math.abs(defaultImage.data[i + 2] - planimetricImage.data[i + 2]);
+                if (delta > 24) visualDiffPixels++;
+              }
+              const report = { result, toggleResults, allTenState, planimetricOnlyState, visualDiffPixels, browser: await browser.version(), console_errors: errors };
               fs.writeFileSync("/tmp/F21_PILOT_VISUAL_VERIFICATION.json", JSON.stringify(report, null, 2) + "\n");
               console.log("VISUAL_ACCEPTANCE_RESULT", JSON.stringify(report, null, 2));
               const numeric = value => Number(String(value || "").replace(/\D/g, ""));
@@ -248,6 +260,7 @@ jobs:
                   planimetricOnlyState.building_checked !== 0 ||
                   planimetricOnlyState.elevated_3d_checked !== 0 ||
                   planimetricOnlyState.planimetric_2d_checked !== 6 ||
+                  visualDiffPixels < 10000 ||
                   numeric(result.mesh_entities) !== 54411 ||
                   numeric(result.triangles) !== 1843328 ||
                   numeric(result.line_segments) !== 2820592 ||
