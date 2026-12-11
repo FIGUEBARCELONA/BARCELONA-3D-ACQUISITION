@@ -43,11 +43,22 @@ jobs:
               await page.waitForTimeout(2000);
               await page.locator('a[href="#tabsfme-3"]').click();
               await page.waitForTimeout(1200);
-              const firstAreaField=page.locator("#xminfme");
-              if(!(await firstAreaField.isVisible())){
-                await page.getByText("Per àrea",{exact:true}).click();
-                await page.waitForTimeout(1000);
-              }
+              await page.locator('a[href="#maintabs-1"]').click();
+              await page.waitForTimeout(1200);
+              const tabState=await page.evaluate(()=>({
+                tabs:[...document.querySelectorAll('a[href^="#maintabs"]')].map(a=>({
+                  text:a.innerText.trim(),href:a.getAttribute("href"),
+                  class:a.className,parentClass:a.parentElement?.className||null,
+                  ariaSelected:a.getAttribute("aria-selected")
+                })),
+                fields:["xminfme","xmaxfme","yminfme","ymaxfme"].map(id=>({
+                  id,exists:!!document.getElementById(id),
+                  visible:(()=>{const e=document.getElementById(id);if(!e)return false;const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&getComputedStyle(e).display!=="none";})()
+                }))
+              }));
+              fs.writeFileSync("output/F21_ICGC_DTM_500M_SAMPLE/tab_state.json",JSON.stringify(tabState,null,2)+"\\n");
+              await page.screenshot({path:"output/F21_ICGC_DTM_500M_SAMPLE/area_mode_state.png",fullPage:true,timeout:60000});
+              if(!tabState.fields.every(x=>x.visible)) throw new Error("Per-area coordinate inputs remain hidden after selecting the area tab: "+JSON.stringify(tabState));
 
               const coords={
                 xminfme:"429750",xmaxfme:"430250",
