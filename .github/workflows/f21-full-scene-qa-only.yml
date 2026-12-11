@@ -1,0 +1,171 @@
+name: F21 full-scene Chromium verification and ICGC DTM source probe
+on:
+  push:
+    branches:
+      - work/f21-full-scene-qa-20261211
+    paths:
+      - ".github/workflows/f21-full-scene-qa-only.yml"
+      - "scripts/f21/verify_full_scene_runtime.cjs"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify-runtime-and-probe-official-dtm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout QA-only branch
+        uses: actions/checkout@v4
+        with:
+          ref: work/f21-full-scene-qa-20261211
+
+      - name: Download the already-built full-scene runtime artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ThreeJS-FULL-SCENE-RUNTIME-20261211
+          run-id: 48826643391
+          github-token: \${{ github.token }}
+          repository: \${{ github.repository }}
+          path: runtime
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Playwright and Chromium
+        run: |
+          mkdir -p /tmp/f21-visual
+          npm install --prefix /tmp/f21-visual --no-audit --no-fund playwright pngjs
+          node /tmp/f21-visual/node_modules/playwright/cli.js install --with-deps chromium
+
+      - name: Start the downloaded full-scene runtime
+        run: |
+          python3 -m http.server 8765 --directory runtime >/tmp/f21-full-scene-qa-http.log 2>&1 &
+          echo $! >/tmp/f21-full-scene-qa-http.pid
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8765/ >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/f21-full-scene-qa-http.log
+          exit 1
+
+      - name: Re-run Chromium visual and layer acceptance on the built artifact
+        timeout-minutes: 15
+        run: |
+          NODE_PATH=/tmp/f21-visual/node_modules node scripts/f21/verify_full_scene_runtime.cjs
+
+      - name: Report raw class-2 terrain coverage without hiding unsupported areas
+        run: |
+          node - <<'NODE'
+          const fs = require("node:fs");
+          const report = JSON.parse(fs.readFileSync("/tmp/F21_FULL_SCENE_VISUAL_VERIFICATION.json", "utf8"));
+          const ratio = report.supportedTriangleAreaRatio;
+          console.log(JSON.stringify({
+            chromium_visual_checks: "PASS",
+            webgl_context: report.result.webgl_context,
+            console_errors: report.console_errors.length,
+            terrain_mesh_tiles: report.surfaceSourceReport.terrainTileCount,
+            terrain_vertices: report.surfaceSourceReport.terrainVertices,
+            terrain_triangles: report.surfaceSourceReport.terrainTriangles,
+            supported_triangle_area_m2: report.surfaceSourceReport.terrainSupportedAreaM2,
+            geometry_bbox_area_m2:
+              (report.surfaceSourceReport.sceneBounds.xmax - report.surfaceSourceReport.sceneBounds.xmin) *
+              (report.surfaceSourceReport.sceneBounds.ymax - report.surfaceSourceReport.sceneBounds.ymin),
+            supported_area_ratio: ratio,
+            full_bbox_terrain_coverage: report.terrainCoverageComplete
+          }, null, 2));
+          if (!report.terrainCoverageComplete) {
+            console.log("::warning::The raw class-2 TIN intentionally leaves unsupported areas empty; this is not yet a complete continuous terrain surface.");
+          }
+          NODE
+
+      - name: Probe the official ICGC 25 cm AMB LiDAR DTM WMS as elevation data
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/icgc-dtm-probe
+          base="https://geoserveis.icgc.cat/servei/catalunya/elevacions-territorial/wms"
+          curl --fail --location --retry 3 --retry-all-errors \
+            --user-agent "F21-open-data-source-validation/1.0" \
+            "$base?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetCapabilities" \
+            -o /tmp/icgc-dtm-probe/GetCapabilities.xml
+          set +e
+          curl --fail --location --retry 3 --retry-all-errors \
+            --user-agent "F21-open-data-source-validation/1.0" \
+            "$base?SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=model-elevacions-terreny-amb-lidar-25cm-2022&STYLES=&SRS=EPSG:25831&BBOX=429000,4581000,430000,4582000&WIDTH=512&HEIGHT=512&FORMAT=image/tiff" \
+            -o /tmp/icgc-dtm-probe/amb_mdt_25cm_wms_sample.tif
+          getmap_status=$?
+          set -e
+          echo "getmap_exit_status=$getmap_status" > /tmp/icgc-dtm-probe/download_status.txt
+          file /tmp/icgc-dtm-probe/GetCapabilities.xml || true
+          file /tmp/icgc-dtm-probe/amb_mdt_25cm_wms_sample.tif || true
+
+      - name: Inspect ICGC WMS TIFF values, data type and georeferencing
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir rasterio==1.4.3 numpy==2.1.3
+          python - <<'PY'
+          from pathlib import Path
+          import json
+          import numpy as np
+
+          root = Path("/tmp/icgc-dtm-probe")
+          report = {
+              "service": "ICGC WMS Elevacions territorial",
+              "layer": "model-elevacions-terreny-amb-lidar-25cm-2022",
+              "requested_crs": "EPSG:25831",
+              "requested_bbox": [429000, 4581000, 430000, 4582000],
+              "requested_size": [512, 512],
+              "requested_format": "image/tiff",
+              "download_status": (root / "download_status.txt").read_text().strip(),
+              "capabilities_bytes": (root / "GetCapabilities.xml").stat().st_size,
+          }
+          try:
+              import rasterio
+              path = root / "amb_mdt_25cm_wms_sample.tif"
+              with rasterio.open(path) as ds:
+                  arr = ds.read(1, masked=True)
+                  valid = arr.compressed()
+                  report.update({
+                      "opened_as_raster": True,
+                      "driver": ds.driver,
+                      "width": ds.width,
+                      "height": ds.height,
+                      "band_count": ds.count,
+                      "dtypes": list(ds.dtypes),
+                      "crs": str(ds.crs) if ds.crs else None,
+                      "transform": list(ds.transform),
+                      "bounds": list(ds.bounds),
+                      "nodata": ds.nodata,
+                      "valid_pixel_count": int(valid.size),
+                      "valid_min": float(np.min(valid)) if valid.size else None,
+                      "valid_max": float(np.max(valid)) if valid.size else None,
+                      "valid_mean": float(np.mean(valid)) if valid.size else None,
+                      "valid_unique_sample": np.unique(valid[::max(1, valid.size // 20)]).tolist()[:20] if valid.size else [],
+                  })
+          except Exception as exc:
+              report.update({
+                  "opened_as_raster": False,
+                  "raster_open_error": str(exc),
+                  "sample_bytes": (root / "amb_mdt_25cm_wms_sample.tif").stat().st_size
+                      if (root / "amb_mdt_25cm_wms_sample.tif").exists() else 0,
+              })
+          (root / "ICGC_DTM_WMS_PROBE_REPORT.json").write_text(json.dumps(report, indent=2) + "\n")
+          print(json.dumps(report, indent=2))
+          PY
+
+      - name: Upload corrected Chromium evidence and official DTM source probe
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-FULL-SCENE-QA-AND-ICGC-DTM-PROBE-20261211
+          path: |
+            /tmp/F21_FULL_SCENE_VISUAL_VERIFICATION.png
+            /tmp/F21_FULL_SCENE_TERRAIN_HIDDEN.png
+            /tmp/F21_FULL_SCENE_TERRAIN_ONLY.png
+            /tmp/F21_FULL_SCENE_PLANIMETRIC_2D_ONLY.png
+            /tmp/F21_FULL_SCENE_VISUAL_VERIFICATION.json
+            /tmp/f21-full-scene-qa-http.log
+            /tmp/icgc-dtm-probe/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
