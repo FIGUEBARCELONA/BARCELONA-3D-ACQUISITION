@@ -6,7 +6,11 @@ on:
     paths:
       - ".github/workflows/f21-full-scene-runtime-integration.yml"
       - "runtime/f21-pilot/**"
-      - "scripts/f21/**"
+      - "scripts/f21/build_full_scene_terrain.py"
+      - "scripts/f21/verify_full_scene_runtime.cjs"
+concurrency:
+  group: f21-full-scene-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
   actions: read
