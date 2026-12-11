@@ -2,7 +2,7 @@ name: F21 ezdxf MESH extraction to Three.js
 on:
   push:
     branches:
-      - f21-build-paused-20261211
+      - work/f21-pilot-source-recovery-20261211
     paths:
       - ".github/workflows/f21-ezdxf-mesh-export.yml"
       - "scripts/f21_ezdxf_mesh_export.py"
@@ -47,7 +47,7 @@ jobs:
         run: python scripts/f21_libredwg_convert_normalized.py
       - name: Extract original MESH vertices and triangulate source faces
         run: python scripts/f21_ezdxf_mesh_export.py
-      - name: Validate non-indexed BufferGeometry with Three.js 0.182.0
+      - name: Validate precision-safe geometry in Three.js BatchedMesh 0.182.0
         run: node --expose-gc scripts/f21_threejs_mesh_buffer_validate.cjs
       - name: Upload combined 3D geometry and validation evidence
         if: always()
