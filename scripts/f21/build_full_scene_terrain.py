@@ -291,6 +291,9 @@ def main() -> None:
     tiles = coverage.get("tiles") or []
     if len(tiles) != 12 or any(item.get("complete") is not True for item in tiles):
         raise SystemExit("The full-scene LiDAR manifest does not contain twelve complete tile records.")
+    if any(item.get("crs_epsg_from_las") != 25831 or
+           item.get("decoded_xy_bounds_match_tile") is not True for item in tiles):
+        raise SystemExit("At least one LAZ tile failed its original EPSG:25831 or tile-boundary verification.")
 
     ortho_manifest_path = args.orthophoto_root / "F21_ORTHOPHOTO_FULL_SCENE_MANIFEST.json"
     ortho_image_path = args.orthophoto_root / "orthophoto_full_scene_50cm_runtime.jpg"
