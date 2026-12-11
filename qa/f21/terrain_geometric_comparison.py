@@ -406,7 +406,9 @@ def main():
     md.extend("- "+x for x in report["notes"])
     md += ["","## Identitat de fonts","",f"- Manifest LAZ SHA-256: {report['input_identity']['coverage_manifest_sha256']}",
       f"- Manifest runtime 8 m SHA-256: {report['input_identity']['runtime_8m_manifest_sha256']}",
-      f"- GeoJSON oficial SHA-256: {report['input_identity']['official_barrio_resource_sha256']}",""]
+      f"- GeoJSON oficial SHA-256: {report['input_identity']['official_barrio_resource_sha256']}",
+      f"- Capa municipal: {boundary_source.get('source_layer')} · darrera edició: {boundary_source.get('source_layer_last_edit')}.",
+      f"- Catàleg oficial actualitzat: {boundary_source.get('official_catalog_last_updated')}; distribució JSON 2024: {boundary_source.get('distribution_2024_json_download_result')}",""]
     (out/"F21_TERRAIN_GEOMETRIC_COMPARISON_REPORT.md").write_text("\n".join(md))
     print("F21_TERRAIN_GEOMETRIC_COMPARISON_RESULT",json.dumps({"status":"COMPLETE","selected_vertices":selected,
       "variants":{str(t):{k:stats[t][k] for k in ("triangles","vertices_with_partition_duplicates","unique_xy_vertices","xy_area_m2","discarded_triangles","discarded_xy_area_m2","mesh_buffers_on_disk_bytes","threejs_gpu_geometry_estimate_bytes")} for t in (5,8)},
