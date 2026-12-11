@@ -1,0 +1,75 @@
+name: F21 ICGC terrain COG distribution discovery
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-icgc-dtm-cog-directory.yml"
+permissions:
+  contents: read
+jobs:
+  discover-cog-files:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Fetch official terrain COG specification and distribution directory
+        run: |
+          set +e
+          mkdir -p /tmp/f21-dtm-cog
+          urls=(
+            "https://datacloud.icgc.cat/datacloud/model-elevacions-terreny/tif_unzip/"
+            "https://proxy.icgc.cat/proxy/proxy_icgc.cgi?url=https://datacloud.icgc.cat/datacloud/model-elevacions-terreny/tif_unzip/"
+            "https://datacloud.ide.cat/especificacions/model-elevacions-terreny-territorial-v1r0-20260521.pdf"
+          )
+          labels=("direct-directory" "proxy-directory" "official-specification")
+          for i in "${!urls[@]}"; do
+            label="${labels[$i]}"
+            echo "RESOURCE=${label} URL=${urls[$i]}"
+            curl -4 -L --connect-timeout 20 --max-time 180 --silent --show-error \
+              -D "/tmp/f21-dtm-cog/${label}.headers" \
+              -o "/tmp/f21-dtm-cog/${label}.body" \
+              -w "RESOURCE=${label} HTTP=%{http_code} TYPE=%{content_type} BYTES=%{size_download} EFFECTIVE=%{url_effective} TOTAL=%{time_total}\\n" "${urls[$i]}"
+            echo "CURL_EXIT=$?"
+            file "/tmp/f21-dtm-cog/${label}.body" || true
+            wc -c "/tmp/f21-dtm-cog/${label}.body" || true
+            sed -n '1,12p' "/tmp/f21-dtm-cog/${label}.headers" || true
+          done
+
+      - name: Extract directory entries and technical specification
+        if: always()
+        run: |
+          python -m pip install --no-cache-dir pypdf
+          python - <<'PY'
+          from pathlib import Path
+          from pypdf import PdfReader
+          import re
+          root=Path("/tmp/f21-dtm-cog")
+          for p in root.glob("*.body"):
+              print("RESOURCE_FILE",p.name,"BYTES",p.stat().st_size)
+              if p.suffix==".body" and "specification" in p.name:
+                  try:
+                      reader=PdfReader(str(p))
+                      text="\\n".join(page.extract_text() or "" for page in reader.pages)
+                      Path("/tmp/f21-dtm-cog/specification.txt").write_text(text)
+                      print("SPECIFICATION_TEXT_BEGIN")
+                      for line in text.splitlines():
+                          if re.search(r"COG|GeoTIFF|nomenclatura|nom del fitxer|nom fitxer|malla|tile|full|distribu|resoluci|25 cm|25cm|nodata|NoData",line,re.I):
+                              print(line[:500])
+                      print("SPECIFICATION_TEXT_END")
+                  except Exception as e: print("PDF_PARSE_ERROR",repr(e))
+              else:
+                  body=p.read_bytes()[:200000].decode("utf-8","replace")
+                  print("DIRECTORY_BODY_BEGIN",p.name)
+                  print(body[:12000])
+                  print("DIRECTORY_BODY_END",p.name)
+          PY
+
+      - name: Preserve DTM COG discovery evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-DTM-COG-DISCOVERY
+          path: /tmp/f21-dtm-cog/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
