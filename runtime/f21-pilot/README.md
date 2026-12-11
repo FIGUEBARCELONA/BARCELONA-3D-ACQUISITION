@@ -9,7 +9,7 @@ This is a local, self-contained Three.js viewer for the validated F21 structural
 - Horizontal CRS: **EPSG:25831** (ETRS89 / UTM zone 31N)
 - Units: metres
 - Source coordinates are retained in WCS order. The scene root applies the CAD-to-Three.js axis rotation.
-- Each original MESH entity has its own Float64 WCS origin. Its local vertices are stored as Float32 and placed through a BatchedMesh instance transform. This avoids quantization of small triangles by a single district-wide origin.
+- Each original MESH entity has its own Float64 WCS origin. Regular vertices are stored as local Float32 data and placed through BatchedMesh instance transforms. Triangles that remain too thin for reliable Float32 orientation are rebased into their own orthonormal triangle frame and included in the same BatchedMesh. Source triangles are not silently dropped by this precision fallback.
 
 ## Data loaded
 
