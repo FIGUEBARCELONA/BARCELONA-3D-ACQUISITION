@@ -229,6 +229,11 @@ for pkg in geom_report["building_meshes"]:
         "downward_triangles":downn,"projected_xy_triangles":projectedn,
         "relative_up_down_area_difference":abs(uparea-downarea)/max(uparea,1)}
 
+# Restrict partition-seam QA to open ground inside the four official barrio polygons.
+open_ground_union=np.zeros(shape2,dtype=bool)
+for code,b in bm.items():
+    open_ground_union |= b & ~(building_masks[code]>0)
+
 for tag,v in variants.items():
     m=v["manifest"]; out=v["out"]; terrain=np.zeros(shape2,dtype="uint8"); triangle_area=0.0; tri_count=0
     seam_profiles={}; tile_bounds={}; scene_origin=np.asarray(m["scene_origin_wcs"],dtype=np.float64)
@@ -262,11 +267,13 @@ for tag,v in variants.items():
             if abs(ba["xmax"]-bb["xmin"])<=0.001:
                 lo=max(ba["ymin"],bb["ymin"]); hi=min(ba["ymax"],bb["ymax"])
                 if hi>lo:
-                    seam_comparisons.append({"orientation":"vertical","coordinate_epsg25831":ba["xmax"],"tile_a":ida,"tile_b":idb,"profile":compare_seam_profiles(seam_profiles[ida]["right"],seam_profiles[idb]["left"],lo,hi)})
+                    intervals=open_ground_seam_intervals(open_ground_union,0,ba["xmax"],lo,hi,x0,y1,cell)
+                    seam_comparisons.append({"orientation":"vertical","coordinate_epsg25831":ba["xmax"],"tile_a":ida,"tile_b":idb,"profile":compare_seam_profiles(seam_profiles[ida]["right"],seam_profiles[idb]["left"],lo,hi,valid_intervals=intervals)})
             if abs(ba["ymax"]-bb["ymin"])<=0.001:
                 lo=max(ba["xmin"],bb["xmin"]); hi=min(ba["xmax"],bb["xmax"])
                 if hi>lo:
-                    seam_comparisons.append({"orientation":"horizontal","coordinate_epsg25831":ba["ymax"],"tile_a":ida,"tile_b":idb,"profile":compare_seam_profiles(seam_profiles[ida]["top"],seam_profiles[idb]["bottom"],lo,hi)})
+                    intervals=open_ground_seam_intervals(open_ground_union,1,ba["ymax"],lo,hi,x0,y1,cell)
+                    seam_comparisons.append({"orientation":"horizontal","coordinate_epsg25831":ba["ymax"],"tile_a":ida,"tile_b":idb,"profile":compare_seam_profiles(seam_profiles[ida]["top"],seam_profiles[idb]["bottom"],lo,hi,valid_intervals=intervals)})
     per={}; seam={}
     xx=x0+(np.arange(w)+.5)*cell; yy=y1-(np.arange(h)+.5)*cell
     for code,b in bm.items():
@@ -274,7 +281,7 @@ for tag,v in variants.items():
         gap=open_ground&~tin; overlap=building&tin; covered=open_ground&tin
         labels,gap_components=connected_components(gap,structure=np.ones((3,3),dtype=np.uint8))
         gap_sizes=np.bincount(labels.ravel())[1:] if gap_components else np.empty(0,dtype=np.int64)
-        per[code]={"name":barrios[code]["name"],"official_polygon_area_m2":float(barrios[code]["geom"].area),"rasterized_barrio_area_m2":int(b.sum())*4,"building_footprint_area_m2":int(building.sum())*4,"open_ground_area_m2":int(open_ground.sum())*4,"valid_tin_area_inside_barrio_m2":int(tin.sum())*4,"tin_coverage_of_official_polygon_pct":100*int(tin.sum())*cell*cell/float(barrios[code]["geom"].area) if barrios[code]["geom"].area else None,"valid_tin_area_on_open_ground_m2":int(covered.sum())*4,"tin_coverage_of_open_ground_pct":100*covered.sum()/open_ground.sum() if open_ground.sum() else None,"tin_building_overlap_m2":int(overlap.sum())*4,"uncovered_open_ground_m2":int(gap.sum())*4,"uncovered_open_ground_pct":100*gap.sum()/open_ground.sum() if open_ground.sum() else None,"uncovered_gap_components_8_connected":int(gap_components),"largest_uncovered_gap_component_m2":int(gap_sizes.max())*4 if len(gap_sizes) else 0}
+        per[code]={"name":barrios[code]["name"],"official_polygon_area_m2":float(barrios[code]["geom"].area),"rasterized_barrio_area_m2":int(b.sum())*4,"building_footprint_area_m2":int(building.sum())*4,"open_ground_area_m2":int(open_ground.sum())*4,"valid_tin_area_inside_barrio_m2":int(tin.sum())*4,"tin_coverage_of_official_polygon_pct":100*int(tin.sum())*cell*cell/float(barrios[code]["geom"].area) if barrios[code]["geom"].area else None,"valid_tin_area_on_open_ground_m2":int(covered.sum())*4,"tin_coverage_of_open_ground_pct":100*covered.sum()/open_ground.sum() if open_ground.sum() else None,"tin_building_overlap_m2":int(overlap.sum())*4,"tin_building_overlap_pct_of_building_footprint":100*overlap.sum()/building.sum() if building.sum() else None,"tin_building_overlap_pct_of_tin_area":100*overlap.sum()/tin.sum() if tin.sum() else None,"uncovered_open_ground_m2":int(gap.sum())*4,"uncovered_open_ground_pct":100*gap.sum()/open_ground.sum() if open_ground.sum() else None,"uncovered_gap_components_8_connected":int(gap_components),"largest_uncovered_gap_component_m2":int(gap_sizes.max())*4 if len(gap_sizes) else 0}
         bx0,by0,bx1,by1=barrios[code]["geom"].bounds; sx=np.zeros(w,bool); sy=np.zeros(h,bool)
         for x in range(math.floor(bx0/1000)*1000,math.ceil(bx1/1000)*1000+1,1000): sx|=np.abs(xx-x)<=cell
         for y in range(math.floor(by0/1000)*1000,math.ceil(by1/1000)*1000+1,1000): sy|=np.abs(yy-y)<=cell
@@ -310,6 +317,8 @@ for tag,v in variants.items():
         "pass_count":sum(x["profile"]["status"]=="PASS" for x in checks),
         "warning_count":sum(x["profile"]["status"]=="WARNING" for x in checks),
         "not_assessed_count":sum(x["profile"]["status"]=="NOT_ASSESSED" for x in checks),
+        "open_ground_expected_length_m":sum(x["profile"]["open_ground_expected_length_m"] for x in checks),
+        "open_ground_profile_coverage_pct":100*sum(x["profile"]["compared_length_m"]+x["profile"]["left_only_length_m"]+x["profile"]["right_only_length_m"] for x in checks)/max(sum(x["profile"]["open_ground_expected_length_m"] for x in checks),1e-9),
         "max_absolute_height_difference_m":max((x["profile"]["max_absolute_height_difference_m"] or 0) for x in checks) if checks else None,
         "total_height_mismatch_over_tolerance_length_m":sum(x["profile"]["height_mismatch_over_tolerance_length_m"] for x in checks),
         "single_partition_owned_seam_length_m":sum(x["profile"]["left_only_length_m"]+x["profile"]["right_only_length_m"] for x in checks),
@@ -318,7 +327,7 @@ for tag,v in variants.items():
 report["comparison"]["per_barrio"]={}
 for code in sorted(wanted):
     report["comparison"]["per_barrio"][code]={}
-    for metric in ("valid_tin_area_inside_barrio_m2","tin_coverage_of_official_polygon_pct","tin_coverage_of_open_ground_pct","tin_building_overlap_m2","uncovered_open_ground_m2","uncovered_open_ground_pct","uncovered_gap_components_8_connected","largest_uncovered_gap_component_m2"):
+    for metric in ("valid_tin_area_inside_barrio_m2","tin_coverage_of_official_polygon_pct","tin_coverage_of_open_ground_pct","tin_building_overlap_m2","tin_building_overlap_pct_of_building_footprint","tin_building_overlap_pct_of_tin_area","uncovered_open_ground_m2","uncovered_open_ground_pct","uncovered_gap_components_8_connected","largest_uncovered_gap_component_m2"):
         x=variants["5m"]["per_barrio"][code][metric]; y=variants["8m"]["per_barrio"][code][metric]
         report["comparison"]["per_barrio"][code][metric]={"5m":x,"8m":y,"delta_8m_minus_5m":(y-x) if x is not None and y is not None else None}
 for tag,v in variants.items():
