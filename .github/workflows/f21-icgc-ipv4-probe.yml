@@ -1,0 +1,32 @@
+name: F21 ICGC network route probe
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-icgc-ipv4-probe.yml"
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Compare IPv4, IPv6 and HTTP routes to ICGC distribution hosts
+        run: |
+          set +e
+          urls=(
+            "https://datacloud.icgc.cat/datacloud/lidar-territorial/laz_unzip/full10km4358/lidar-territorial-v3r1-full1km430580-2021-2023.laz"
+            "https://datacloud.ide.cat/metadades/lidar-territorial-metadades.zip"
+            "https://datacloud.ide.cat/metadades/orto-local-v2r0-metadades.gpkg"
+            "https://geoserveis.icgc.cat/servei/catalunya/orto-local/wms?service=WMS&request=GetCapabilities"
+            "http://datacloud.icgc.cat/datacloud/lidar-territorial/laz_unzip/full10km4358/lidar-territorial-v3r1-full1km430580-2021-2023.laz"
+          )
+          for url in "${urls[@]}"; do
+            echo "URL=$url"
+            for family in -4 -6; do
+              echo "FAMILY=$family"
+              curl "$family" -IL --connect-timeout 8 --max-time 20 --silent --show-error -o /dev/null -w "HTTP=%{http_code} TYPE=%{content_type} LENGTH=%{size_download} EFFECTIVE=%{url_effective} TOTAL=%{time_total}\n" "$url"
+              echo "CURL_EXIT=$?"
+            done
+          done
