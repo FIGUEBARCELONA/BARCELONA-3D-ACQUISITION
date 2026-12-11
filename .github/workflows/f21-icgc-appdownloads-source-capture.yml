@@ -19,7 +19,7 @@ jobs:
           mkdir -p output/F21_ICGC_APPDOWNLOADS_SOURCE
           base="https://visors.icgc.cat/appdownloads"
           curl -fsSL --connect-timeout 20 --max-time 60 "$base/" -o output/F21_ICGC_APPDOWNLOADS_SOURCE/index.html
-          for file in customFunctions251126.js downloads300926.js controlsChangeRadioSerie070426.js params.js; do
+          for file in customFunctions251126.js downloads300926.js controlsChangeRadioSerie070426.js transforminteraction.js params.js; do
             curl -fsSL --connect-timeout 20 --max-time 60 "$base/lib/$file" -o "output/F21_ICGC_APPDOWNLOADS_SOURCE/$file"
           done
           sha256sum output/F21_ICGC_APPDOWNLOADS_SOURCE/* > output/F21_ICGC_APPDOWNLOADS_SOURCE/SHA256SUMS.txt
