@@ -32,7 +32,7 @@ function pixelDifference(pathA, pathB) {
     ]
   });
   const page = await browser.newPage({
-    viewport: { width: 1600, height: 1100 },
+    viewport: { width: 1280, height: 900 },
     deviceScaleFactor: 1
   });
   const errors = [];
@@ -137,7 +137,7 @@ function pixelDifference(pathA, pathB) {
     await page.screenshot({
       path: "/tmp/F21_FULL_SCENE_VISUAL_VERIFICATION.png",
       fullPage: false,
-      timeout: 180000,
+      timeout: 90000,
       animations: "disabled",
       caret: "hide"
     });
@@ -151,7 +151,7 @@ function pixelDifference(pathA, pathB) {
     await page.screenshot({
       path: "/tmp/F21_FULL_SCENE_TERRAIN_HIDDEN.png",
       fullPage: false,
-      timeout: 180000,
+      timeout: 90000,
       animations: "disabled",
       caret: "hide"
     });
@@ -174,10 +174,19 @@ function pixelDifference(pathA, pathB) {
     await page.screenshot({
       path: "/tmp/F21_FULL_SCENE_TERRAIN_ONLY.png",
       fullPage: false,
-      timeout: 180000,
+      timeout: 90000,
       animations: "disabled",
       caret: "hide"
     });
+
+    // Restore the four building and four elevated topography layers before
+    // testing the complete ten-layer topography set.
+    for (let i = 0; i < await buildingRows.count(); i++) {
+      await buildingRows.nth(i).locator("input[type=checkbox]").check();
+    }
+    for (let i = 0; i < await elevatedRows.count(); i++) {
+      await elevatedRows.nth(i).locator("input[type=checkbox]").check();
+    }
 
     const planRows = page.locator("#layer-controls .layer-control").filter({ hasText: "Planimetria 2D ·" });
     const toggleResults = [];
@@ -206,17 +215,15 @@ function pixelDifference(pathA, pathB) {
         ).length
       };
     });
-    await page.waitForTimeout(700);
-    await page.screenshot({
-      path: "/tmp/F21_FULL_SCENE_ALL_TEN_TOPOGRAPHY_LAYERS.png",
-      fullPage: false,
-      timeout: 180000,
-      animations: "disabled",
-      caret: "hide"
-    });
+    await page.waitForTimeout(500);
 
-    for (let i = 0; i < await planRows.count(); i++) {
-      await planRows.nth(i).locator("input[type=checkbox]").check();
+    // Switch to the six planimetric layers only after proving all ten
+    // topography layers can be enabled simultaneously.
+    for (let i = 0; i < await buildingRows.count(); i++) {
+      await buildingRows.nth(i).locator("input[type=checkbox]").uncheck();
+    }
+    for (let i = 0; i < await elevatedRows.count(); i++) {
+      await elevatedRows.nth(i).locator("input[type=checkbox]").uncheck();
     }
     const planimetricOnlyState = await page.evaluate(() => {
       const rows = [...document.querySelectorAll("#layer-controls .layer-control")];
@@ -231,7 +238,7 @@ function pixelDifference(pathA, pathB) {
     await page.screenshot({
       path: "/tmp/F21_FULL_SCENE_PLANIMETRIC_2D_ONLY.png",
       fullPage: false,
-      timeout: 180000,
+      timeout: 90000,
       animations: "disabled",
       caret: "hide"
     });
@@ -245,20 +252,20 @@ function pixelDifference(pathA, pathB) {
     });
     const pointInput = pointRow.locator("input[type=checkbox]");
     await pointInput.check();
-    await page.waitForTimeout(700);
-    await page.screenshot({
-      path: "/tmp/F21_FULL_SCENE_LIDAR_POINTS.png",
-      fullPage: false,
-      timeout: 180000,
-      animations: "disabled",
-      caret: "hide"
-    });
+    await page.waitForTimeout(500);
     const pointsChecked = await pointInput.isChecked();
     await pointInput.uncheck();
 
+    const sceneAreaM2 =
+      (surfaceSourceReport.sceneBounds.xmax - surfaceSourceReport.sceneBounds.xmin) *
+      (surfaceSourceReport.sceneBounds.ymax - surfaceSourceReport.sceneBounds.ymin);
+    const supportedTriangleAreaRatio =
+      surfaceSourceReport.terrainSupportedAreaM2 / sceneAreaM2;
     const report = {
       result,
       surfaceSourceReport,
+      supportedTriangleAreaRatio,
+      terrainCoverageComplete: supportedTriangleAreaRatio >= 0.95,
       toggleResults,
       allTenState,
       planimetricOnlyState,
