@@ -1,0 +1,35 @@
+name: F21 independent Windows ICGC recovery
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-icgc-windows-recovery.yml"
+      - "scripts/f21_icgc_windows_recovery.py"
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install open geospatial readers
+        run: python -m pip install --disable-pip-version-check "laspy[lazrs]" pyogrio geopandas pyproj
+      - name: Recover original ICGC LiDAR and orthophoto sources
+        run: python scripts/f21_icgc_windows_recovery.py
+      - name: Upload original ICGC sources and evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-Windows-source-recovery-20261211
+          path: |
+            data/F21_ICGC_WINDOWS/
+            reports/F21_ICGC_WINDOWS/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
