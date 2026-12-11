@@ -264,6 +264,21 @@ async function loadLidarAndOrthophoto() {
     uv[(i / 3) * 2] = u;
     uv[(i / 3) * 2 + 1] = v;
   }
+  let uvMinU = Infinity, uvMinV = Infinity, uvMaxU = -Infinity, uvMaxV = -Infinity;
+  for (let i = 0; i < uv.length; i += 2) {
+    uvMinU = Math.min(uvMinU, uv[i]);
+    uvMinV = Math.min(uvMinV, uv[i + 1]);
+    uvMaxU = Math.max(uvMaxU, uv[i]);
+    uvMaxV = Math.max(uvMaxV, uv[i + 1]);
+  }
+  if (uvMinU < -0.002 || uvMinV < -0.002 || uvMaxU > 1.002 || uvMaxV > 1.002) {
+    throw new Error("Les coordenades UV del TIN queden fora de l'ortofoto ICGC.");
+  }
+  const imageAspect = (orthoBounds.xmax - orthoBounds.xmin) / (orthoBounds.ymax - orthoBounds.ymin);
+  const expectedAspect = (orthoManifest.mosaic_dimensions_pixels.width / orthoManifest.mosaic_dimensions_pixels.height);
+  if (Math.abs(imageAspect - expectedAspect) > 0.002) {
+    throw new Error("La proporció de píxel de l'ortofoto no concorda amb el bbox georeferenciat.");
+  }
   const imageUrl = new URL("orthophoto_pilot_20cm_preview.jpg", imageryBase).href;
   const texture = await new THREE.TextureLoader().loadAsync(imageUrl);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -328,7 +343,11 @@ async function loadLidarAndOrthophoto() {
     terrainVertices: positions.length / 3,
     terrainTriangles: indices.length / 3,
     lidarSamplePoints: samplePositions.length / 3,
-    orthophotoPreviewPixelSizeM: 0.2
+    orthophotoPreviewPixelSizeM: 0.2,
+    orthophotoTextureDimensions: { width: texture.image.width, height: texture.image.height },
+    orthophotoUvBounds: { min: [uvMinU, uvMinV], max: [uvMaxU, uvMaxV] },
+    orthophotoGeoreferencedBounds: orthoBounds,
+    orthophotoCrs: orthoManifest.crs
   };
 }
 
