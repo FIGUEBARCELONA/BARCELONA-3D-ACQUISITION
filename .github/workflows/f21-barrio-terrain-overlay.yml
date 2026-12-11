@@ -28,9 +28,7 @@ jobs:
             --user-agent "F21-neighborhood-terrain-overlay/1.0" \
             "https://raw.githubusercontent.com/martgnz/bcn-geodata/master/barris/barris.geojson" \
             -o /tmp/barris.geojson
-          mkdir -p /tmp/f21-dist
-          unzip -q /tmp/f21-runtime/F21-ThreeJS-FULL-SCENE-RUNTIME-20261211.zip -d /tmp/f21-dist
-          test -s /tmp/f21-dist/data/F21_LIDAR_FULL_SCENE/F21_LIDAR_FULL_SCENE_MANIFEST.json
+          test -s /tmp/f21-runtime/data/F21_LIDAR_FULL_SCENE/F21_LIDAR_FULL_SCENE_MANIFEST.json
 
       - name: Calculate LiDAR TIN support inside the four official barrio polygons
         run: |
@@ -45,7 +43,7 @@ jobs:
           from shapely import contains_xy
           from pyproj import Transformer
 
-          root=Path("/tmp/f21-dist")
+          root=Path("/tmp/f21-runtime")
           data=json.loads(Path("/tmp/barris.geojson").read_text())
           manifest=json.loads((root/"data/F21_LIDAR_FULL_SCENE/F21_LIDAR_FULL_SCENE_MANIFEST.json").read_text())
           transformer=Transformer.from_crs("EPSG:4326","EPSG:25831",always_xy=True)
