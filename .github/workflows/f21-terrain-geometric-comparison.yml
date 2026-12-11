@@ -1,0 +1,125 @@
+name: F21 terrain geometric comparison 5m vs 8m
+
+on:
+  push:
+    branches:
+      - work/f21-terrain-geometric-audit-20261211
+    paths:
+      - ".github/workflows/f21-terrain-geometric-comparison.yml"
+      - "qa/f21/terrain_geometric_comparison.py"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  compare-original-lidar-tin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout isolated geometric-audit branch
+        uses: actions/checkout@v4
+        with:
+          ref: work/f21-terrain-geometric-audit-20261211
+
+      - name: Download the exact accepted full-scene runtime and municipal meshes
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ThreeJS-FULL-SCENE-RUNTIME-20261211
+          run-id: 48845090748
+          github-token: \${{ github.token }}
+          repository: \${{ github.repository }}
+          path: /tmp/f21-runtime
+
+      - name: Download four previously verified original ICGC LAZ cells
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ICGC-LAZ-ORIGINALS-VERIFIED-2021-2023
+          run-id: 48787063062
+          github-token: \${{ github.token }}
+          repository: \${{ github.repository }}
+          path: source/laz_originals
+
+      - name: Download eight additional verified original ICGC LAZ cells
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ICGC-LAZ-ADDITIONAL-8-TILES-VERIFIED-2021-2023
+          run-id: 48815077971
+          github-token: \${{ github.token }}
+          repository: \${{ github.repository }}
+          path: source/laz_additional
+
+      - name: Retrieve the official Ajuntament de Barcelona barrio GeoJSON
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/f21-official /tmp/f21-audit
+          curl --fail --location --retry 4 --retry-all-errors \
+            --connect-timeout 20 --max-time 180 \
+            --user-agent "F21-original-LiDAR-geometric-audit/1.0" \
+            --header "Accept: application/json" \
+            "https://opendata-ajuntament.barcelona.cat/data/dataset/808daafa-d9ce-48c0-925a-fa5afdb1ed41/resource/75197dfe-0306-4c5e-9643-34948af07fb6/download" \
+            --output /tmp/f21-official/BarcelonaCiutat_Barris.json
+          test -s /tmp/f21-official/BarcelonaCiutat_Barris.json
+          python -m json.tool /tmp/f21-official/BarcelonaCiutat_Barris.json >/dev/null
+          sha256sum /tmp/f21-official/BarcelonaCiutat_Barris.json
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned geospatial and LiDAR dependencies
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir \
+            laspy==2.6.1 lazrs==0.7.0 numpy==2.1.3 pyproj==3.7.0 \
+            scipy==1.15.2 shapely==2.0.7 rasterio==1.4.3
+
+      - name: Compile audit and validate exact source package inventory
+        run: |
+          set -euo pipefail
+          python -m py_compile qa/f21/terrain_geometric_comparison.py
+          test -s /tmp/f21-runtime/data/F21_LIDAR_FULL_SCENE/F21_LIDAR_FULL_SCENE_MANIFEST.json
+          test -s /tmp/f21-runtime/reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json
+          coverage_manifest="$(find source/laz_additional -type f -name F21_ICGC_LAZ_FULL_SCENE_COVERAGE_MANIFEST.json -print -quit)"
+          if [ -z "$coverage_manifest" ]; then
+            echo "Missing twelve-cell original LiDAR coverage manifest."
+            exit 1
+          fi
+          echo "COVERAGE_MANIFEST=$coverage_manifest" >> "$GITHUB_ENV"
+          echo "Original 8 m runtime and all original source manifests are present."
+
+      - name: Rebuild identical Delaunay inputs and compare 5 m against 8 m
+        timeout-minutes: 155
+        run: |
+          set -euo pipefail
+          python qa/f21/terrain_geometric_comparison.py \
+            --geometry-report /tmp/f21-runtime/reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json \
+            --coverage-manifest "$COVERAGE_MANIFEST" \
+            --old-laz-root source/laz_originals \
+            --new-laz-root source/laz_additional \
+            --runtime-root /tmp/f21-runtime \
+            --official-barrio-json /tmp/f21-official/BarcelonaCiutat_Barris.json \
+            --output-root /tmp/f21-audit \
+            --cell-size-m 2 \
+            --raster-cell-size-m 1 \
+            --partition-halo-m 10
+
+      - name: Publish report to the workflow summary
+        if: always()
+        run: |
+          if [ -s /tmp/f21-audit/F21_TERRAIN_GEOMETRIC_COMPARISON_REPORT.md ]; then
+            cat /tmp/f21-audit/F21_TERRAIN_GEOMETRIC_COMPARISON_REPORT.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The comparative report was not generated; inspect job logs and retained diagnostics." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Preserve report, CSV and geospatial evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-TERRAIN-GEOMETRIC-COMPARISON-20261211
+          path: |
+            /tmp/f21-audit/
+            /tmp/f21-official/BarcelonaCiutat_Barris.json
+          if-no-files-found: warn
+          retention-days: 30
