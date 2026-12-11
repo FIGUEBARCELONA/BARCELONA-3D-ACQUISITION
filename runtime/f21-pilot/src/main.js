@@ -237,6 +237,7 @@ async function start() {
     sceneOrigin = worldBounds.min.map((v, i) => (v + worldBounds.max[i]) / 2);
     byId("scene-caption").textContent = "BARCELONA · EPSG:25831 · ORIGEN LOCAL WCS";
 
+    layerControls.innerHTML = "";
     const buildingMaterial = new THREE.MeshStandardMaterial({
       color: 0xb9c4cb,
       roughness: 0.94,
