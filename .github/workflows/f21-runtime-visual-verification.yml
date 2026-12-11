@@ -259,6 +259,55 @@ jobs:
                 animations: "disabled",
                 caret: "hide"
               });
+              const terrainRows = page.locator("#layer-controls .layer-control").filter({ hasText: "Terreny LiDAR + ortofoto" });
+              const pointRows = page.locator("#layer-controls .layer-control").filter({ hasText: "Núvol de punts LiDAR" });
+              const buildingRowsForTerrain = page.locator("#layer-controls .layer-control").filter({ hasText: "Edificació ·" });
+              const elevatedRowsForTerrain = page.locator("#layer-controls .layer-control").filter({ hasText: "Topografia 3D ·" });
+              const planRowsForTerrain = page.locator("#layer-controls .layer-control").filter({ hasText: "Planimetria 2D ·" });
+              if (await terrainRows.count() !== 1 || !(await terrainRows.first().locator("input").isChecked())) {
+                throw new Error("The LiDAR terrain layer is missing or unchecked before the terrain-only render test.");
+              }
+              for (const group of [buildingRowsForTerrain, elevatedRowsForTerrain, planRowsForTerrain, pointRows]) {
+                for (let i = 0; i < await group.count(); i++) {
+                  const input = group.nth(i).locator("input[type=checkbox]");
+                  if (await input.isChecked()) await input.uncheck();
+                }
+              }
+              await page.waitForTimeout(500);
+              await page.screenshot({
+                path: "/tmp/F21_PILOT_TERRAIN_ONLY.png",
+                fullPage: false,
+                timeout: 180000,
+                animations: "disabled",
+                caret: "hide"
+              });
+              await terrainRows.first().locator("input[type=checkbox]").uncheck();
+              await page.waitForTimeout(500);
+              await page.screenshot({
+                path: "/tmp/F21_PILOT_TERRAIN_HIDDEN.png",
+                fullPage: false,
+                timeout: 180000,
+                animations: "disabled",
+                caret: "hide"
+              });
+              const { PNG: TerrainPNG } = require("/tmp/f21-visual/node_modules/pngjs");
+              const terrainOnlyImage = TerrainPNG.sync.read(fs.readFileSync("/tmp/F21_PILOT_TERRAIN_ONLY.png"));
+              const terrainHiddenImage = TerrainPNG.sync.read(fs.readFileSync("/tmp/F21_PILOT_TERRAIN_HIDDEN.png"));
+              if (terrainOnlyImage.width !== terrainHiddenImage.width || terrainOnlyImage.height !== terrainHiddenImage.height) {
+                throw new Error("Terrain visibility screenshots have different dimensions.");
+              }
+              let terrainDiffPixels = 0;
+              for (let i = 0; i < terrainOnlyImage.data.length; i += 4) {
+                const delta = Math.abs(terrainOnlyImage.data[i] - terrainHiddenImage.data[i]) +
+                  Math.abs(terrainOnlyImage.data[i + 1] - terrainHiddenImage.data[i + 1]) +
+                  Math.abs(terrainOnlyImage.data[i + 2] - terrainHiddenImage.data[i + 2]);
+                if (delta > 24) terrainDiffPixels++;
+              }
+              await terrainRows.first().locator("input[type=checkbox]").check();
+              for (const group of [buildingRowsForTerrain, elevatedRowsForTerrain]) {
+                for (let i = 0; i < await group.count(); i++) await group.nth(i).locator("input[type=checkbox]").check();
+              }
+              await page.waitForTimeout(500);
               const planRows = page.locator("#layer-controls .layer-control").filter({ hasText: "Planimetria 2D ·" });
               const toggleResults = [];
               for (let i = 0; i < await planRows.count(); i++) {
@@ -324,7 +373,7 @@ jobs:
                   Math.abs(defaultImage.data[i + 2] - planimetricImage.data[i + 2]);
                 if (delta > 24) visualDiffPixels++;
               }
-              const report = { result, toggleResults, allTenState, planimetricOnlyState, visualDiffPixels, browser: await browser.version(), console_errors: errors };
+              const report = { result, toggleResults, allTenState, planimetricOnlyState, terrainDiffPixels, visualDiffPixels, browser: await browser.version(), console_errors: errors };
               fs.writeFileSync("/tmp/F21_PILOT_VISUAL_VERIFICATION.json", JSON.stringify(report, null, 2) + "\n");
               console.log("VISUAL_ACCEPTANCE_RESULT", JSON.stringify(report, null, 2));
               const numeric = value => Number(String(value || "").replace(/\D/g, ""));
@@ -349,6 +398,7 @@ jobs:
                   planimetricOnlyState.building_checked !== 0 ||
                   planimetricOnlyState.elevated_3d_checked !== 0 ||
                   planimetricOnlyState.planimetric_2d_checked !== 6 ||
+                  terrainDiffPixels < 10000 ||
                   visualDiffPixels < 10000 ||
                   numeric(result.mesh_entities) !== 54411 ||
                   numeric(result.triangles) !== 1843328 ||
@@ -382,6 +432,8 @@ jobs:
           name: F21-ThreeJS-PILOT-VISUAL-VERIFICATION
           path: |
             /tmp/F21_PILOT_VISUAL_VERIFICATION.png
+            /tmp/F21_PILOT_TERRAIN_ONLY.png
+            /tmp/F21_PILOT_TERRAIN_HIDDEN.png
             /tmp/F21_PILOT_ALL_TEN_TOPOGRAPHY_LAYERS.png
             /tmp/F21_PILOT_PLANIMETRIC_2D_LAYERS_ONLY.png
             /tmp/F21_PILOT_LIDAR_TERRAIN_ORTHOPHOTO.png
