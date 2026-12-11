@@ -25,50 +25,72 @@ jobs:
           from pyproj import Transformer
 
           root=Path("/tmp/f21-barris")
-          url="https://geobcn.nexusgeografics.com/GeoBcn/serveis/territori/barris/"
-          r=requests.get(url,params={"out_proj":"EPSG:25831"},headers={"User-Agent":"F21-official-neighborhood-footprint-validation/1.0","Accept":"application/json"},timeout=(15,60))
-          (root/"geobcn_barris_response.json").write_bytes(r.content)
+          url="https://opendata-ajuntament.barcelona.cat/data/dataset/808daafa-d9ce-48c0-925a-fa5afdb1ed41/resource/75197dfe-0306-4c5e-9643-34948af07fb6/download"
+          r=requests.get(url,headers={"User-Agent":"F21-official-neighborhood-footprint-validation/1.0","Accept":"application/json"},timeout=(15,90))
+          (root/"BarcelonaCiutat_Barris.json").write_bytes(r.content)
           r.raise_for_status()
           data=r.json()
-          items=data.get("resultats",data.get("results",data if isinstance(data,list) else []))
-          wanted={"01","08","09","10"}
-          features=[]
-          for item in items:
-              code=str(item.get("codi",item.get("id",""))).zfill(2)
-              if code not in wanted:
-                  continue
-              geom=item.get("geometria",item.get("geometry"))
+          if isinstance(data,dict):
+              features=data.get("features",[])
+              top_keys=list(data.keys())
+              crs=data.get("crs")
+          elif isinstance(data,list):
+              features=data
+              top_keys=["array"]
+              crs=None
+          else:
+              raise SystemExit(f"Unsupported official barrio JSON type: {type(data).__name__}")
+          wanted_names=("raval","antiga esquerra","nova esquerra","sant antoni")
+          wanted_codes={"01","08","09","10"}
+          selected=[]
+          for feature in features:
+              props=feature.get("properties",feature)
+              geom=feature.get("geometry",props.get("geometria"))
               if not geom:
                   continue
-              if "type" not in geom:
-                  geom={"type":"Polygon","coordinates":geom.get("coordinates",geom)}
+              text=" ".join(str(v) for v in props.values()).lower()
+              code_match=any(str(v).zfill(2) in wanted_codes for v in props.values() if str(v).strip().isdigit())
+              name_match=any(n in text for n in wanted_names)
+              if not (code_match or name_match):
+                  continue
               g=shape(geom)
-              projection=geom.get("proj") if isinstance(geom,dict) else None
-              if projection and projection not in ("EPSG:25831","25831"):
-                  g=transform(Transformer.from_crs(projection,"EPSG:25831",always_xy=True).transform,g)
-              features.append({
+              # Open-data GeoJSON is normally EPSG:25831; detect the source CRS from its coordinates.
+              minx,miny,maxx,maxy=g.bounds
+              if max(abs(minx),abs(maxx))<180 and max(abs(miny),abs(maxy))<90:
+                  source_crs="EPSG:4326"
+              elif 200000<minx<700000 and 4000000<miny<5000000:
+                  source_crs="EPSG:25831"
+              else:
+                  source_crs="EPSG:23031"
+              if source_crs!="EPSG:25831":
+                  g=transform(Transformer.from_crs(source_crs,"EPSG:25831",always_xy=True).transform,g)
+              selected.append({
                   "type":"Feature",
-                  "properties":{"codi":code,"nom":item.get("nom",item.get("name"))},
+                  "properties":{k:v for k,v in props.items() if isinstance(v,(str,int,float,bool))},
                   "geometry":mapping(g),
                   "_area_m2":g.area,
-                  "_bounds":list(g.bounds)
+                  "_bounds":list(g.bounds),
+                  "_source_crs":source_crs
               })
-          union=unary_union([shape(f["geometry"]) for f in features]) if features else None
+          union=unary_union([shape(f["geometry"]) for f in selected]) if selected else None
           report={
               "source":url,
               "requested_output_crs":"EPSG:25831",
               "response_status":r.status_code,
-              "response_top_level_keys":list(data.keys()) if isinstance(data,dict) else None,
-              "feature_count":len(features),
-              "features":[{"code":f["properties"]["codi"],"name":f["properties"]["nom"],"area_m2":f["_area_m2"],"bounds_epsg25831":f["_bounds"]} for f in features],
+              "response_bytes":len(r.content),
+              "response_top_level_keys":top_keys,
+              "source_crs_metadata":crs,
+              "source_feature_count":len(features),
+              "selected_feature_count":len(selected),
+              "selected_features":[{"properties":f["properties"],"source_crs_detected":f["_source_crs"],"area_m2":f["_area_m2"],"bounds_epsg25831":f["_bounds"]} for f in selected],
               "union_area_m2":union.area if union else None,
               "union_bounds_epsg25831":list(union.bounds) if union else None
           }
           (root/"F21_OFFICIAL_BARRIO_FOOTPRINT_REPORT.json").write_text(json.dumps(report,indent=2,ensure_ascii=False)+"\n")
-          (root/"F21_OFFICIAL_BARRIO_FOOTPRINTS.geojson").write_text(json.dumps({"type":"FeatureCollection","features":[{k:v for k,v in f.items() if not k.startswith("_")} for f in features]},ensure_ascii=False)+"\n")
+          (root/"F21_OFFICIAL_BARRIO_FOOTPRINTS.geojson").write_text(json.dumps({"type":"FeatureCollection","features":[{k:v for k,v in f.items() if not k.startswith("_")} for f in selected]},ensure_ascii=False)+"\n")
           print(json.dumps(report,indent=2,ensure_ascii=False))
-          if len(features)!=4:
-              raise SystemExit("Expected exactly four official barrio polygons: 01, 08, 09, 10.")
+          if len(selected)!=4:
+              raise SystemExit(f"Expected exactly four official barrio polygons, found {len(selected)}.")
           PY
       - name: Upload official neighborhood footprint evidence
         if: always()
