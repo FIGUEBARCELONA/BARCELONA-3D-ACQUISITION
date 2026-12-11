@@ -126,7 +126,7 @@ jobs:
           for v in ("5m","8m"):
               assert len(r["variants"][v]["partition_seam_continuity"]) > 0
               summary=r["variants"][v]["partition_seam_summary"]
-              assert summary["seam_count"] == summary["pass_count"]+summary["warning_count"]+summary["not_assessed_count"]
+              assert summary["seam_count"] == summary["pass_count"]+summary["warning_count"]+summary["not_assessed_count"]+summary["not_applicable_count"]
           for v in ("5m","8m"):
               rej=r["variants"][v]["triangulation_rejections"]
               assert rej["accepted_triangles"]==r["variants"][v]["triangles"]
