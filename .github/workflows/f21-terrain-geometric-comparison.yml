@@ -27,8 +27,8 @@ jobs:
         with:
           name: F21-ThreeJS-FULL-SCENE-RUNTIME-20261211
           run-id: 48845090748
-          github-token: ${$}{{ github.token }}
-          repository: ${$}{{ github.repository }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
           path: /tmp/f21-runtime
 
       - name: Download four previously verified original ICGC LAZ cells
@@ -36,8 +36,8 @@ jobs:
         with:
           name: F21-ICGC-LAZ-ORIGINALS-VERIFIED-2021-2023
           run-id: 48787063062
-          github-token: ${$}{{ github.token }}
-          repository: ${$}{{ github.repository }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
           path: source/laz_originals
 
       - name: Download eight additional verified original ICGC LAZ cells
@@ -45,8 +45,8 @@ jobs:
         with:
           name: F21-ICGC-LAZ-ADDITIONAL-8-TILES-VERIFIED-2021-2023
           run-id: 48815077971
-          github-token: ${$}{{ github.token }}
-          repository: ${$}{{ github.repository }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
           path: source/laz_additional
 
       - name: Retrieve the official Ajuntament de Barcelona barrio GeoJSON
