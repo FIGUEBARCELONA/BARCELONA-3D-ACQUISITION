@@ -22,7 +22,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerP
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMappingExposure = 1.15;
 renderer.setClearColor(0x131c25, 1);
 viewport.prepend(renderer.domElement);
 
@@ -37,11 +37,11 @@ const worldGroup = new THREE.Group();
 worldGroup.name = "Barcelona F21 WCS scene";
 worldGroup.rotation.x = -Math.PI / 2;
 scene.add(worldGroup);
-scene.add(new THREE.HemisphereLight(0xe4f0f6, 0x5b6268, 1.65));
-const keyLight = new THREE.DirectionalLight(0xfff5e8, 2.0);
+scene.add(new THREE.HemisphereLight(0xeaf3f7, 0x737d85, 2.05));
+const keyLight = new THREE.DirectionalLight(0xfff8ef, 2.35);
 keyLight.position.set(-900, 1800, 1200);
 scene.add(keyLight);
-const fillLight = new THREE.DirectionalLight(0xb7d2e0, 0.65);
+const fillLight = new THREE.DirectionalLight(0xc7dce8, 0.9);
 fillLight.position.set(1200, 700, -1000);
 scene.add(fillLight);
 
@@ -233,7 +233,7 @@ function fitCamera() {
   const maxDimension = Math.max(size.x, size.y, size.z, 1);
   camera.near = Math.max(0.05, maxDimension / 50000);
   camera.far = maxDimension * 30;
-  camera.position.set(center.x + maxDimension * 0.85, center.y + maxDimension * 0.72, center.z + maxDimension * 1.15);
+  camera.position.set(center.x + maxDimension * 0.50, center.y + maxDimension * 0.45, center.z + maxDimension * 0.65);
   camera.updateProjectionMatrix();
   controls.target.copy(center);
   controls.update();
@@ -291,9 +291,11 @@ async function start() {
 
     layerControls.innerHTML = "";
     const buildingMaterial = new THREE.MeshStandardMaterial({
-      color: 0xb9c4cb,
-      roughness: 0.94,
+      color: 0xd0dae0,
+      roughness: 0.96,
       metalness: 0.0,
+      emissive: 0x26343e,
+      emissiveIntensity: 0.22,
       side: THREE.DoubleSide,
     });
     let totalEntities = 0;
