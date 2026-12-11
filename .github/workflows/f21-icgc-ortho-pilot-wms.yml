@@ -105,10 +105,10 @@ jobs:
               last=None
               for attempt in range(3):
                   try:
-                      response=session.get(endpoint,params=params,headers=headers,timeout=(20,180))
+                      response=requests.get(endpoint,params=params,headers=headers,timeout=(20,180))
                       if response.status_code!=200:
                           raise RuntimeError(f"HTTP {response.status_code}: {response.text[:500]}")
-                      if not response.content.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+                      if not response.content.startswith(b"\x89PNG\r\n\x1a\n"):
                           raise RuntimeError(f"Non-PNG WMS response: {response.headers.get('Content-Type')} {response.text[:500]}")
                       image=Image.open(io.BytesIO(response.content))
                       if image.size!=(job["width"],job["height"]):
