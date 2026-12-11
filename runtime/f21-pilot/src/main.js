@@ -278,11 +278,10 @@ async function loadLidarAndOrthophoto() {
   terrainGeometry.computeVertexNormals();
   terrainGeometry.computeBoundingBox();
   terrainGeometry.computeBoundingSphere();
-  const terrainMaterial = new THREE.MeshStandardMaterial({
+  const terrainMaterial = new THREE.MeshBasicMaterial({
     map: texture,
-    roughness: 1,
-    metalness: 0,
-    side: THREE.DoubleSide
+    side: THREE.DoubleSide,
+    toneMapped: false
   });
   const terrain = new THREE.Mesh(terrainGeometry, terrainMaterial);
   terrain.name = "Terreny TIN derivat de retorns LiDAR classificats com a terreny";
