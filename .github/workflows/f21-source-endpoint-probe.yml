@@ -1,0 +1,41 @@
+name: F21 source endpoint probe
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-source-endpoint-probe.yml"
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Test first-byte access to official source endpoints
+        run: |
+          python - <<'PY'
+          import concurrent.futures, json, urllib.request, urllib.error, time
+          urls = {
+            "sheet_dgn": "https://w20.bcn.cat/CartoBCN/getFile.ashx?prod=69.O17D.15",
+            "current_topography_dgn": "https://w20.bcn.cat/CartoBCN/getFile.ashx?prod=93.10.1",
+            "building_3d_zip": "https://w20.bcn.cat/CartoBCN/getFile.ashx?prod=146.10.47",
+            "lidar_430580": "https://datacloud.icgc.cat/datacloud/lidar-territorial/laz_unzip/full10km4358/lidar-territorial-v3r1-full1km430580-2021-2023.laz",
+            "lidar_429580": "https://datacloud.icgc.cat/datacloud/lidar-territorial/laz_unzip/full10km4258/lidar-territorial-v3r1-full1km429580-2021-2023.laz",
+            "lidar_metadata": "https://datacloud.ide.cat/metadades/lidar-territorial-metadades.zip",
+            "ortho_metadata": "https://datacloud.ide.cat/metadades/orto-local-v2r0-metadades.gpkg"
+          }
+          def probe(item):
+              name, url = item
+              req = urllib.request.Request(url, headers={"User-Agent":"F21-Endpoint-Probe/1.0"})
+              started = time.time()
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      first = r.read(1024)
+                      return {"name":name,"status":"ACCESSIBLE","http":getattr(r,"status",200),"content_type":r.headers.get("Content-Type"),"content_length":r.headers.get("Content-Length"),"content_disposition":r.headers.get("Content-Disposition"),"first_16_hex":first[:16].hex(),"elapsed_s":round(time.time()-started,2),"final_url":r.geturl()}
+              except Exception as e:
+                  return {"name":name,"status":"FAILED","error":repr(e),"elapsed_s":round(time.time()-started,2)}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=7) as ex:
+              results=list(ex.map(probe,urls.items()))
+          print(json.dumps(results,ensure_ascii=False,indent=2))
+          PY
