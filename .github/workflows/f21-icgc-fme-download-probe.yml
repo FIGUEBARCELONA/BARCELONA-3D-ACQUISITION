@@ -1,0 +1,82 @@
+name: F21 ICGC official DTM and orthophoto export probe
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-icgc-fme-download-probe.yml"
+permissions:
+  contents: read
+jobs:
+  inspect-official-exports:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Request official GeoTIFF export forms for the exact pilot extent
+        run: |
+          set +e
+          mkdir -p /tmp/f21-icgc-fme
+          bbox="429589/4580784/430477/4581852"
+          area="94.9145541063491"
+          for product in "171" "140"; do
+            if [ "$product" = "171" ]; then label="AMB_DTM_25CM_2022"; referer="https://visors.icgc.cat/appdownloads/?c=fmevtld"; else label="ORTOFOTO_LOCAL_10CM"; referer="https://visors.icgc.cat/appdownloads/?c=fmeof"; fi
+            url="https://descarregues.icgc.cat/downloadForm/${bbox}/${product}/cat/tif/${area}"
+            echo "PRODUCT=${label} URL=${url}"
+            curl -4 -L --connect-timeout 20 --max-time 180 --silent --show-error \
+              -H "Referer: ${referer}" \
+              -H "User-Agent: Mozilla/5.0 F21-ICGC-source-recovery" \
+              -D "/tmp/f21-icgc-fme/${label}.headers" \
+              -o "/tmp/f21-icgc-fme/${label}.body" \
+              -w "PRODUCT=${label} HTTP=%{http_code} TYPE=%{content_type} BYTES=%{size_download} EFFECTIVE=%{url_effective} TOTAL=%{time_total}\\n" "${url}"
+            echo "CURL_EXIT=$?"
+            file "/tmp/f21-icgc-fme/${label}.body" || true
+            wc -c "/tmp/f21-icgc-fme/${label}.body" || true
+            sed -n '1,12p' "/tmp/f21-icgc-fme/${label}.headers" || true
+          done
+
+      - name: Extract returned forms, links and server messages
+        if: always()
+        run: |
+          python - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          import json, re
+          root=Path("/tmp/f21-icgc-fme")
+          class Parser(HTMLParser):
+              def __init__(self):
+                  super().__init__(); self.forms=[]; self.links=[]; self.inputs=[]; self.title=False; self.text=[]
+              def handle_starttag(self,tag,attrs):
+                  a=dict(attrs)
+                  if tag=="form": self.forms.append({"action":a.get("action"),"method":a.get("method")})
+                  if tag=="a" and a.get("href"): self.links.append(a["href"])
+                  if tag=="input": self.inputs.append({k:a.get(k) for k in ("type","name","value","required")})
+                  if tag=="title": self.title=True
+              def handle_endtag(self,tag):
+                  if tag=="title": self.title=False
+              def handle_data(self,data):
+                  if self.title or data.strip(): self.text.append(data.strip())
+          for path in sorted(root.glob("*.body")):
+              raw=path.read_bytes()
+              text=raw.decode("utf-8","replace")
+              p=Parser(); p.feed(text)
+              result={
+                "file":path.name,
+                "bytes":len(raw),
+                "title_text":" ".join(p.text[:20]),
+                "forms":p.forms,
+                "inputs":p.inputs[:80],
+                "links":p.links[:80],
+                "body_excerpt":text[:5000]
+              }
+              print(json.dumps(result,ensure_ascii=False))
+          PY
+
+      - name: Preserve official export response evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-FME-DTM-ORTHO-EXPORT-PROBE
+          path: /tmp/f21-icgc-fme/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
