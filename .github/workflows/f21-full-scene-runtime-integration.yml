@@ -179,7 +179,7 @@ jobs:
             --orthophoto-root source/ortho_full_scene \
             --output-root runtime/f21-pilot/public/data/F21_LIDAR_FULL_SCENE \
             --cell-size-m 2 \
-            --max-triangle-edge-m 5 \
+            --max-triangle-edge-m 8 \
             --partition-halo-m 10 \
             --point-sample-stride 100
 

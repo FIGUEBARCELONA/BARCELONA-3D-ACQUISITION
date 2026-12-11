@@ -57,7 +57,7 @@ function pixelDifference(pathA, pathB) {
     await page.waitForFunction(() => {
       const state = document.querySelector("#runtime-state")?.textContent?.trim();
       return state === "VALIDAT" || state === "ERROR";
-    }, { timeout: 600000 });
+    }, null, { timeout: 600000 });
 
     const result = await page.evaluate(() => {
       const value = selector => document.querySelector(selector)?.textContent?.trim() || null;
@@ -192,6 +192,9 @@ function pixelDifference(pathA, pathB) {
     for (let i = 0; i < await planRows.count(); i++) {
       await planRows.nth(i).locator("input[type=checkbox]").check();
     }
+    for (let i = 0; i < await elevatedRows.count(); i++) {
+      await elevatedRows.nth(i).locator("input[type=checkbox]").check();
+    }
     const allTenState = await page.evaluate(() => {
       const rows = [...document.querySelectorAll("#layer-controls .layer-control")];
       const topo = rows.filter(row =>
@@ -215,6 +218,9 @@ function pixelDifference(pathA, pathB) {
       caret: "hide"
     });
 
+    for (let i = 0; i < await elevatedRows.count(); i++) {
+      await elevatedRows.nth(i).locator("input[type=checkbox]").uncheck();
+    }
     for (let i = 0; i < await planRows.count(); i++) {
       await planRows.nth(i).locator("input[type=checkbox]").check();
     }
