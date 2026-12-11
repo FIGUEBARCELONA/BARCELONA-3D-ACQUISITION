@@ -32,6 +32,11 @@ def sha256_file(path: pathlib.Path) -> str:
             h.update(block)
     return h.hexdigest()
 
+def as_vec3(value):
+    if hasattr(value, "x") and hasattr(value, "y") and hasattr(value, "z"):
+        return Vec3(float(value.x), float(value.y), float(value.z))
+    return Vec3(float(value[0]), float(value[1]), float(value[2]))
+
 def polygon_normal(points):
     if len(points) < 3:
         return None
@@ -132,7 +137,8 @@ def main():
                 subdivision_histogram[subdivision] += 1
                 total_source_vertices += len(entity.vertices)
                 total_source_faces += len(entity.faces)
-                for v in entity.vertices:
+                for raw_vertex in entity.vertices:
+                    v = as_vec3(raw_vertex)
                     x, y, z = float(v.x), float(v.y), float(v.z)
                     xmin, ymin, zmin = min(xmin, x), min(ymin, y), min(zmin, z)
                     xmax, ymax, zmax = max(xmax, x), max(ymax, y), max(zmax, z)
@@ -165,7 +171,7 @@ def main():
                     entity_nonplanar = 0
                     entity_fallback = 0
                     for face in builder.faces_as_vertices():
-                        points = list(face)
+                        points = [as_vec3(p) for p in face]
                         if len(points) < 3:
                             degenerate_faces += 1
                             entity_degenerate += 1
@@ -186,7 +192,7 @@ def main():
                             entity_degenerate += 1
                             continue
                         for tri in triangles:
-                            a, b, c = tri
+                            a, b, c = (as_vec3(p) for p in tri)
                             cross = (b - a).cross(c - a)
                             area2 = cross.magnitude
                             if area2 <= DEGENERATE_AREA2_EPSILON:
@@ -250,7 +256,7 @@ def main():
                     "dwg_sha256": entry["source_dwg_sha256"],
                     "dxf_path": dxf_path.as_posix(),
                     "dxf_sha256": entry["normalized_dxf_sha256"],
-                    "dwg_signature": "AC1027",
+                    "dwg_signature": source.get("dwg_signature"),
                     "declared_crs": "EPSG:25831",
                     "units": "metre",
                     "meters_per_unit": 1.0,
@@ -332,6 +338,10 @@ def main():
 
         report["building_meshes"].append(entry)
         output_summary.append(entry)
+        if "entities" in locals():
+            del entities
+        if "msp" in locals():
+            del msp
         if doc is not None:
             del doc
         gc.collect()
