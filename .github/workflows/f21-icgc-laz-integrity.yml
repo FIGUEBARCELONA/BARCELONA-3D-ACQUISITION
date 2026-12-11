@@ -1,0 +1,125 @@
+name: F21 ICGC original LAZ integrity and custody
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-icgc-laz-integrity.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify-laz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download original proxy-relayed LAZ files
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ICGC-proxy-LAZ-range-probe
+          run-id: 48782811877
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: probe
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install LAZ reader
+        run: python -m pip install --no-cache-dir "laspy[lazrs]"
+
+      - name: Read every point and verify full LAZ payloads
+        run: |
+          mkdir -p report originals
+          python - <<'PY'
+          import hashlib, json, os, pathlib, shutil, sys
+          import laspy
+          import numpy as np
+          root=pathlib.Path("probe")
+          ids=["429580","429581","430580","430581"]
+          expected={
+            "429580":"lidar-territorial-v3r1-full1km429580-2021-2023.laz",
+            "429581":"lidar-territorial-v3r1-full1km429581-2021-2023.laz",
+            "430580":"lidar-territorial-v3r1-full1km430580-2021-2023.laz",
+            "430581":"lidar-territorial-v3r1-full1km430581-2021-2023.laz",
+          }
+          result={"source":"ICGC LiDAR Territorial v3r1 2021-2023","tiles":[],"complete":True}
+          for tile in ids:
+              path=root/f"{tile}.range"
+              item={"tile":tile,"path":str(path),"file_bytes":path.stat().st_size if path.exists() else 0}
+              try:
+                  with laspy.open(path) as reader:
+                      h=reader.header
+                      item.update({
+                        "las_version":str(h.version),
+                        "point_format":int(h.point_format.id),
+                        "point_record_length":int(h.point_format.size),
+                        "header_point_count":int(h.point_count),
+                        "system_identifier":str(h.system_identifier).strip(),
+                        "generating_software":str(h.generating_software).strip(),
+                        "header_bounds":{"min":[float(h.mins[0]),float(h.mins[1]),float(h.mins[2])],"max":[float(h.maxs[0]),float(h.maxs[1]),float(h.maxs[2])]},
+                      })
+                      count=0
+                      class_counts={}
+                      mins=[float("inf")]*3
+                      maxs=[float("-inf")]*3
+                      for points in reader.chunk_iterator(1000000):
+                          n=len(points); count+=n
+                          cls=np.asarray(points.classification,dtype=np.uint8)
+                          bc=np.bincount(cls,minlength=256)
+                          for k,v in enumerate(bc):
+                              if v: class_counts[str(k)]=class_counts.get(str(k),0)+int(v)
+                          for axis,values in enumerate((points.x,points.y,points.z)):
+                              if n:
+                                  mins[axis]=min(mins[axis],float(np.min(values)))
+                                  maxs[axis]=max(maxs[axis],float(np.max(values)))
+                      item["decoded_point_count"]=count
+                      item["classification_counts"]=class_counts
+                      item["decoded_bounds"]={"min":mins,"max":maxs}
+                      item["complete"]=count==int(h.point_count)
+                  if item["complete"]:
+                      out=pathlib.Path("originals")/expected[tile]
+                      shutil.copy2(path,out)
+                      item["sha256"]=hashlib.sha256(out.read_bytes()).hexdigest()
+                      item["custody_path"]=str(out)
+                  else:
+                      result["complete"]=False
+              except Exception as e:
+                  item["complete"]=False
+                  item["error"]=repr(e)
+                  result["complete"]=False
+              result["tiles"].append(item)
+              print(json.dumps(item,ensure_ascii=False))
+          pathlib.Path("report/F21_ICGC_LAZ_INTEGRITY.json").write_text(json.dumps(result,indent=2,ensure_ascii=False)+"\n")
+          manifest=[]
+          for p in sorted(pathlib.Path("originals").glob("*.laz")):
+              manifest.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}")
+          pathlib.Path("report/SHA256SUMS.txt").write_text("\n".join(manifest)+("\n" if manifest else ""))
+          print("FINAL_COMPLETE",result["complete"])
+          if not result["complete"] or len(manifest)!=4:
+              sys.exit(2)
+          PY
+
+      - name: Upload verified original LAZ source files
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-LAZ-ORIGINALS-VERIFIED-2021-2023
+          path: |
+            originals/
+            report/
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
+
+      - name: Upload LAZ integrity diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-LAZ-INTEGRITY-REPORT
+          path: report/
+          if-no-files-found: warn
+          retention-days: 90
+          compression-level: 0
