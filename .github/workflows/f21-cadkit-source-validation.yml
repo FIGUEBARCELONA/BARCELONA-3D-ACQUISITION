@@ -1,0 +1,46 @@
+name: F21 read-only CAD source validation
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-cadkit-source-validation.yml"
+      - "scripts/f21_cadkit_source_validation.py"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  validate:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download municipal recovery artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-CartoBCN-source-recovery-20261211
+          run-id: 48733210965
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: sources
+      - name: Download pinned parser wheel
+        run: python -m pip download --disable-pip-version-check --only-binary=:all: --no-deps pycadkit==0.5.8 --dest wheelhouse
+      - name: Verify parser wheel provenance digest
+        run: |
+          python -c "import hashlib,pathlib; p=next(pathlib.Path('wheelhouse').glob('pycadkit-0.5.8-*.whl')); h=hashlib.sha256(p.read_bytes()).hexdigest(); print(p.name,h); assert h == '80d54c5ec5e72a7eeee78151501966eda0d4588015ae9aa98a191dfcdf006adb'"
+      - name: Install pinned parser
+        run: python -m pip install --no-deps wheelhouse/pycadkit-0.5.8-cp39-abi3-win_amd64.whl
+      - name: Read and validate original CAD files
+        run: python scripts/f21_cadkit_source_validation.py
+      - name: Upload CAD validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-CADKit-source-validation-20261211
+          path: reports/F21_CADKIT/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
