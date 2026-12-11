@@ -25,8 +25,8 @@ jobs:
         with:
           name: F21-ThreeJS-geometry-final-20261211
           run-id: 48784219200
-          github-token: \${{ github.token }}
-          repository: \${{ github.repository }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
           path: runtime/f21-pilot/public
 
       - name: Download four previously verified original LAZ cells
@@ -34,8 +34,8 @@ jobs:
         with:
           name: F21-ICGC-LAZ-ORIGINALS-VERIFIED-2021-2023
           run-id: 48787063062
-          github-token: \${{ github.token }}
-          repository: \${{ github.repository }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
           path: source/laz_originals
 
       - name: Download eight additional verified original LAZ cells and twelve-cell manifest
@@ -43,8 +43,8 @@ jobs:
         with:
           name: F21-ICGC-LAZ-ADDITIONAL-8-TILES-VERIFIED-2021-2023
           run-id: 48815077971
-          github-token: \${{ github.token }}
-          repository: \${{ github.repository }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
           path: source/laz_additional
 
       - name: Download pilot LiDAR terrain and high-resolution local detail sources
@@ -52,8 +52,8 @@ jobs:
         with:
           name: F21-LIDAR-PILOT-GROUND-TIN-AND-POINTS
           run-id: 48790802607
-          github-token: \${{ github.token }}
-          repository: \${{ github.repository }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
           path: source/lidar_pilot
 
       - name: Download original pilot ICGC orthophoto
@@ -61,17 +61,17 @@ jobs:
         with:
           name: F21-ORTHOPHOTO-PILOT-ICGC-WMS-10CM
           run-id: 48791565972
-          github-token: \${{ github.token }}
-          repository: \${{ github.repository }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
           path: source/ortho_pilot
 
       - name: Resolve verified full-scene orthophoto runtime artifact
         id: full_ortho
         env:
-          GH_TOKEN: \${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          metadata="$(gh api "repos/\${GITHUB_REPOSITORY}/actions/artifacts/16537177746")"
+          metadata="$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/16537177746")"
           if ! jq -e '.expired == false' <<<"$metadata" >/dev/null; then
             echo "The original full-scene orthophoto preview artifact is expired or unavailable."
             exit 1
@@ -89,10 +89,10 @@ jobs:
       - name: Download original full-scene ICGC orthophoto runtime preview
         uses: actions/download-artifact@v4
         with:
-          name: \${{ steps.full_ortho.outputs.name }}
-          run-id: \${{ steps.full_ortho.outputs.run_id }}
-          github-token: \${{ github.token }}
-          repository: \${{ github.repository }}
+          name: ${{ steps.full_ortho.outputs.name }}
+          run-id: ${{ steps.full_ortho.outputs.run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
           path: source/ortho_full_scene
 
       - name: Set up Python 3.12
