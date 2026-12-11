@@ -102,7 +102,8 @@ def compare_seam_profiles(a: np.ndarray, b: np.ndarray, low: float, high: float,
         elif len(ib): right_only += length
         else: uncovered += length
     mean_delta = abs_delta_integral / compared if compared else None
-    status = "PASS" if compared >= (high-low)*0.999 and left_only+right_only+uncovered <= 0.02 and max_delta <= z_tolerance_m else ("NOT_ASSESSED" if compared == 0 else "WARNING")
+    covered_length = compared + left_only + right_only
+    status = "PASS" if covered_length >= (high-low)*0.999 and uncovered <= 0.02 and max_delta <= z_tolerance_m else ("NOT_ASSESSED" if covered_length == 0 else "WARNING")
     return {"status":status,"overlap_length_m":float(high-low),"compared_length_m":compared,
             "left_only_length_m":left_only,"right_only_length_m":right_only,"uncovered_length_m":uncovered,
             "height_mismatch_over_tolerance_length_m":mismatch,
@@ -271,7 +272,8 @@ for tag,v in variants.items():
         "not_assessed_count":sum(x["profile"]["status"]=="NOT_ASSESSED" for x in checks),
         "max_absolute_height_difference_m":max((x["profile"]["max_absolute_height_difference_m"] or 0) for x in checks) if checks else None,
         "total_height_mismatch_over_tolerance_length_m":sum(x["profile"]["height_mismatch_over_tolerance_length_m"] for x in checks),
-        "total_unmatched_or_uncovered_seam_length_m":sum(x["profile"]["left_only_length_m"]+x["profile"]["right_only_length_m"]+x["profile"]["uncovered_length_m"] for x in checks),
+        "single_partition_owned_seam_length_m":sum(x["profile"]["left_only_length_m"]+x["profile"]["right_only_length_m"] for x in checks),
+        "uncovered_seam_length_m":sum(x["profile"]["uncovered_length_m"] for x in checks),
     }
 report["comparison"]["per_barrio"]={}
 for code in sorted(wanted):
