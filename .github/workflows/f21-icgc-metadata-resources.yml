@@ -1,0 +1,63 @@
+name: F21 ICGC open metadata distribution resources
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-icgc-metadata-resources.yml"
+permissions:
+  contents: read
+jobs:
+  inspect-distribution:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch official ICGC metadata records without submitting forms
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/f21-icgc-metadata
+          records=(
+            "model-elevacions-terreny-lidar-amb-25cm-2022-2022"
+            "model-superficies-lidar-amb-25cm-2022-2022"
+          )
+          for id in "${records[@]}"; do
+            url="https://catalegs.ide.cat/geonetwork/hub-litoral/api/records/${id}"
+            echo "METADATA_ID=${id}"
+            curl -4 -fL --connect-timeout 20 --max-time 120 --silent --show-error \
+              -H "Accept: application/json" \
+              -H "User-Agent: F21-ICGC-open-metadata-inspection" \
+              -D "/tmp/f21-icgc-metadata/${id}.headers" \
+              -o "/tmp/f21-icgc-metadata/${id}.json" "${url}"
+            file "/tmp/f21-icgc-metadata/${id}.json"
+            wc -c "/tmp/f21-icgc-metadata/${id}.json"
+          done
+
+      - name: Extract original COG download URLs and metadata constraints
+        run: |
+          python - <<'PY'
+          import json, pathlib, re
+          root=pathlib.Path("/tmp/f21-icgc-metadata")
+          def walk(value,path="$"):
+              if isinstance(value,dict):
+                  for k,v in value.items():
+                      p=f"{path}.{k}"
+                      if isinstance(v,str) and (re.search(r"https?://|\.tif(f)?($|\?)|\.tiff($|\?)|\.zip($|\?)|download|distribution|access",v,re.I)):
+                          print("RESOURCE",p,repr(v[:3000]))
+                      walk(v,p)
+              elif isinstance(value,list):
+                  for i,v in enumerate(value): walk(v,f"{path}[{i}]")
+          for path in sorted(root.glob("*.json")):
+              print("RECORD",path.name)
+              data=json.loads(path.read_text())
+              walk(data)
+          PY
+
+      - name: Preserve official metadata distribution evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-METADATA-DISTRIBUTION-EVIDENCE
+          path: /tmp/f21-icgc-metadata/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
