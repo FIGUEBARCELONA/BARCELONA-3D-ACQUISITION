@@ -455,7 +455,7 @@ function main() {
     building_packages_expected: 4,
     building_packages_threejs_mesh_ready: readyBuildings,
     building_mesh_entities_batched: validation.buildings.reduce((n, x) => n + (x.mesh_entity_count || 0), 0),
-    precision_triangles_rebased,
+    precision_triangles_rebased: precisionTrianglesRebased,
     zero_area_source_faces_omitted: zeroAreaFacesOmitted,
     topography_dgn_expected: 10,
     topography_dgn_threejs_lines_ready: readyLines,
