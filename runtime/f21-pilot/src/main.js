@@ -460,8 +460,8 @@ async function start() {
   }
 }
 
-fitButton.addEventListener("click", fitCamera);
-resetButton.addEventListener("click", fitCamera);
+fitButton.addEventListener("click", () => fitCamera());
+resetButton.addEventListener("click", () => fitCamera());
 window.addEventListener("resize", resize);
 resize();
 start();
