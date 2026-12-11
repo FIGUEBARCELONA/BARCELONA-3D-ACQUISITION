@@ -1,0 +1,130 @@
+name: F21 ICGC WCS raw numeric DTM sample
+on:
+  push:
+    branches:
+      - work/f21-full-scene-integration-20261211
+    paths:
+      - ".github/workflows/f21-icgc-wcs-coverage-probe.yml"
+permissions:
+  contents: read
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Describe the official AMB 25 cm LiDAR DTM coverage and request a numeric GeoTIFF sample
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/f21-icgc-wcs-coverage
+          python -m pip install --disable-pip-version-check --no-cache-dir requests rasterio numpy
+          python - <<'PY'
+          from pathlib import Path
+          import json, requests, xml.etree.ElementTree as ET, re
+
+          root=Path("/tmp/f21-icgc-wcs-coverage")
+          endpoint="https://geoserveis.icgc.cat/servei/catalunya/elevacions-territorial/wms"
+          coverage="model-elevacions-terreny-amb-lidar-25cm-2022"
+          session=requests.Session()
+          session.headers.update({"User-Agent":"F21-ICGC-WCS-numeric-DTM-validation/1.0","Accept":"application/xml,image/tiff,*/*"})
+          report={"endpoint":endpoint,"coverage_id":coverage,"target_bbox_epsg25831":[429000,4581000,430000,4582000],"attempts":[]}
+
+          describe=session.get(endpoint,params={
+              "service":"WCS","version":"2.0.1","request":"DescribeCoverage","coverageId":coverage
+          },timeout=(15,90))
+          (root/"DescribeCoverage.xml").write_bytes(describe.content)
+          report["describe"]={
+              "status_code":describe.status_code,
+              "content_type":describe.headers.get("content-type"),
+              "bytes":len(describe.content),
+              "final_url":describe.url
+          }
+          describe.raise_for_status()
+          doc=ET.fromstring(describe.content)
+          def local(tag):
+              return tag.rsplit("}",1)[-1]
+          envelope=None
+          for el in doc.iter():
+              if local(el.tag)=="Envelope":
+                  envelope=el
+                  break
+          axes=envelope.attrib.get("axisLabels","").split() if envelope is not None else []
+          srs=envelope.attrib.get("srsName") if envelope is not None else None
+          corners={}
+          if envelope is not None:
+              for el in envelope:
+                  if local(el.tag)=="lowerCorner": corners["lower"]=el.text
+                  if local(el.tag)=="upperCorner": corners["upper"]=el.text
+          report["coverage_domain"]={"axis_labels":axes,"srs_name":srs,"envelope":corners}
+          if len(axes)<2:
+              axes=["E","N"]
+          formats=[]
+          for el in doc.iter():
+              if local(el.tag) in ("formatSupported","format"):
+                  if el.text and el.text.strip():
+                      formats.append(el.text.strip())
+          report["formats_in_describe"]=sorted(set(formats))
+
+          xmin,ymin,xmax,ymax=report["target_bbox_epsg25831"]
+          axis_pairs=[(axes[0],xmin,xmax),(axes[1],ymin,ymax)]
+          for attempt,fmt in enumerate(["image/tiff","image/geotiff","GeoTIFF"]):
+              params=[
+                  ("service","WCS"),("version","2.0.1"),("request","GetCoverage"),
+                  ("coverageId",coverage),
+                  ("format",fmt),
+                  ("subsettingCrs","http://www.opengis.net/def/crs/EPSG/0/25831"),
+                  ("outputCrs","http://www.opengis.net/def/crs/EPSG/0/25831"),
+                  ("subsets", "unused")
+              ]
+              params=params[:-1]
+              for axis,lo,hi in axis_pairs:
+                  params.append(("subset",f"{axis}({lo},{hi})"))
+              item={"format":fmt,"subset_axes":axes[:2]}
+              try:
+                  response=session.get(endpoint,params=params,timeout=(20,120))
+                  suffix=f"getcoverage_{attempt}.bin"
+                  target=root/suffix
+                  target.write_bytes(response.content)
+                  item.update({
+                      "status_code":response.status_code,
+                      "content_type":response.headers.get("content-type"),
+                      "bytes":len(response.content),
+                      "final_url":response.url,
+                      "saved":suffix,
+                      "signature_hex":response.content[:16].hex(),
+                      "exception_report":bool(re.search(rb"ExceptionReport|ServiceException",response.content[:20000],re.I))
+                  })
+                  if response.ok:
+                      try:
+                          import rasterio, numpy as np
+                          with rasterio.open(target) as ds:
+                              arr=ds.read(1,masked=True)
+                              valid=arr.compressed()
+                              item["raster"]={
+                                  "driver":ds.driver,"width":ds.width,"height":ds.height,
+                                  "count":ds.count,"dtypes":list(ds.dtypes),
+                                  "crs":str(ds.crs) if ds.crs else None,
+                                  "transform":list(ds.transform),"bounds":list(ds.bounds),
+                                  "nodata":ds.nodata,"valid_pixels":int(valid.size),
+                                  "min":float(valid.min()) if valid.size else None,
+                                  "max":float(valid.max()) if valid.size else None,
+                                  "mean":float(valid.mean()) if valid.size else None
+                              }
+                              if ds.count==1 and valid.size>0 and ds.dtypes[0] not in ("uint8","uint16"):
+                                  report["numeric_geotiff_candidate"]=suffix
+                      except Exception as exc:
+                          item["raster_open_error"]=str(exc)
+              except Exception as exc:
+                  item["error"]=str(exc)
+              report["attempts"].append(item)
+
+          (root/"WCS_NUMERIC_DTM_SAMPLE_REPORT.json").write_text(json.dumps(report,indent=2)+"\n")
+          print(json.dumps(report,indent=2))
+          PY
+      - name: Upload WCS numeric DTM sample and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-WCS-AMB-25CM-NUMERIC-DTM-SAMPLE-20261211
+          path: /tmp/f21-icgc-wcs-coverage/
+          if-no-files-found: warn
+          retention-days: 30
