@@ -111,18 +111,30 @@ function addLayerControl(label, object, countText, checked = true) {
   layerControls.append(wrapper);
 }
 async function loadBuilding(entry, material) {
-  const [positionsBuffer, normalsBuffer, items] = await Promise.all([
+  const [positionsBuffer, normalsBuffer, precisionPositionsBuffer, precisionNormalsBuffer, items, precisionItems] = await Promise.all([
     fetchBuffer(assetUrl(entry.buffers.positions.path)),
     fetchBuffer(assetUrl(entry.buffers.normals.path)),
+    fetchBuffer(assetUrl(entry.buffers.precision_positions.path)),
+    fetchBuffer(assetUrl(entry.buffers.precision_normals.path)),
     fetchJson(assetUrl(entry.items_path)),
+    fetchJson(assetUrl(entry.precision_items_path)),
   ]);
   const positions = new Float32Array(positionsBuffer);
   const normals = new Float32Array(normalsBuffer);
-  if (positions.length === 0 || positions.length !== normals.length || positions.length % 9 !== 0) {
+  const precisionPositions = new Float32Array(precisionPositionsBuffer);
+  const precisionNormals = new Float32Array(precisionNormalsBuffer);
+  if (positions.length !== normals.length || precisionPositions.length !== precisionNormals.length
+    || positions.length % 9 !== 0 || precisionPositions.length % 9 !== 0) {
     throw new Error("Buffers MESH invàlids al paquet " + entry.barrio);
   }
   const activeItems = items.filter((item) => item.vertex_count > 0);
-  const batched = new THREE.BatchedMesh(activeItems.length, positions.length / 3, positions.length * 2, material);
+  const totalVertices = positions.length / 3 + precisionPositions.length / 3;
+  const batched = new THREE.BatchedMesh(
+    activeItems.length + precisionItems.length,
+    totalVertices,
+    totalVertices * 2,
+    material
+  );
   batched.name = "Edificació municipal · Barri " + entry.barrio;
   batched.sortObjects = false;
   batched.perObjectFrustumCulled = true;
@@ -152,11 +164,42 @@ async function loadBuilding(entry, material) {
     geometry.dispose();
     instanceCount++;
   }
+
+  for (const precisionItem of precisionItems) {
+    const start = precisionItem.start_vertex * 3;
+    const end = (precisionItem.start_vertex + precisionItem.vertex_count) * 3;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(precisionPositions.subarray(start, end), 3));
+    geometry.setAttribute("normal", new THREE.BufferAttribute(precisionNormals.subarray(start, end), 3));
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+    const geometryId = batched.addGeometry(geometry);
+    const instanceId = batched.addInstance(geometryId);
+    const basis = precisionItem.basis_columns_float64;
+    const xAxis = new THREE.Vector3(basis[0], basis[1], basis[2]);
+    const yAxis = new THREE.Vector3(basis[3], basis[4], basis[5]);
+    const zAxis = new THREE.Vector3(basis[6], basis[7], basis[8]);
+    matrix.makeBasis(xAxis, yAxis, zAxis);
+    matrix.setPosition(
+      precisionItem.origin_float64[0] - sceneOrigin[0],
+      precisionItem.origin_float64[1] - sceneOrigin[1],
+      precisionItem.origin_float64[2] - sceneOrigin[2]
+    );
+    batched.setMatrixAt(instanceId, matrix);
+    geometry.dispose();
+    instanceCount++;
+  }
+
   batched.computeBoundingBox();
   batched.computeBoundingSphere();
   if (batched.instanceCount !== instanceCount) throw new Error("BatchedMesh ha perdut entitats del paquet " + entry.barrio);
   worldGroup.add(batched);
-  return { object: batched, entities: instanceCount, triangles: positions.length / 9 };
+  return {
+    object: batched,
+    entities: items.length,
+    triangles: positions.length / 9 + precisionPositions.length / 9,
+    precisionTriangles: precisionItems.length,
+  };
 }
 async function loadTopographyLine(line, material) {
   const [segmentsBuffer, colorsBuffer] = await Promise.all([
@@ -221,7 +264,7 @@ async function start() {
       throw new Error("El manifest no conté els quatre paquets municipals esperats.");
     }
     const notReady = report.building_meshes.filter((entry) =>
-      !["THREEJS_MESH_READY", "THREEJS_MESH_READY_WITH_ZERO_AREA_FACES_OMITTED"].includes(entry.status)
+      entry.status !== "THREEJS_MESH_READY"
     );
     if (notReady.length) throw new Error("Hi ha paquets MESH sense validació Three.js completa.");
 
@@ -252,7 +295,7 @@ async function start() {
       const loaded = await loadBuilding(entry, buildingMaterial);
       totalEntities += loaded.entities;
       totalTriangles += loaded.triangles;
-      addLayerControl("Edificació · Barri " + entry.barrio, loaded.object, formatNumber(loaded.triangles) + " tri.");
+      addLayerControl("Edificació · Barri " + entry.barrio, loaded.object, formatNumber(loaded.triangles) + " tri. · " + formatNumber(loaded.precisionTriangles) + " rebasats");
     }
 
     const lineMaterial = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.82, depthWrite: false });
