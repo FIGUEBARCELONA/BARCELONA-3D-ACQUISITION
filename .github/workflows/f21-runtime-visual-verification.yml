@@ -105,13 +105,14 @@ jobs:
                 animations: "disabled",
                 caret: "hide"
               });
+              const numeric = value => Number(String(value || "").replace(/\\D/g, ""));
               if (result.runtime_state !== "VALIDAT" ||
                   result.scene_status !== "GEOMETRIA ORIGINAL CARREGADA" ||
-                  Number(result.packages) !== 4 ||
+                  numeric(result.packages) !== 4 ||
                   result.layer_controls !== 14 ||
-                  Number(result.mesh_entities) !== 54411 ||
-                  Number(result.triangles) <= 0 ||
-                  Number(result.line_segments) <= 0 ||
+                  numeric(result.mesh_entities) !== 54411 ||
+                  numeric(result.triangles) !== 1843328 ||
+                  numeric(result.line_segments) !== 2820592 ||
                   result.canvas_width <= 0 || result.canvas_height <= 0 ||
                   !result.webgl_context) {
                 throw new Error("F21 runtime visual acceptance criteria not met.");
