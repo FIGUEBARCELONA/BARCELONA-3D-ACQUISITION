@@ -8,6 +8,109 @@ from shapely.ops import transform
 from pyproj import Transformer
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
+from scipy.ndimage import label as connected_components
+
+
+def line_profile_segments(tri_xyz: np.ndarray, axis: int, coordinate: float,
+                          low: float, high: float, tolerance: float = 1e-8) -> np.ndarray:
+    """Return TIN cross-section segments [u0,u1,z0,z1] along one partition seam."""
+    n = len(tri_xyz)
+    points = np.full((n, 6, 2), np.nan, dtype=np.float64)
+    counts = np.zeros(n, dtype=np.uint8)
+    other = 1 - axis
+    for i, j in ((0, 1), (1, 2), (2, 0)):
+        a = tri_xyz[:, i, :]
+        b = tri_xyz[:, j, :]
+        x0 = a[:, axis]
+        x1 = b[:, axis]
+        same = (np.abs(x0 - coordinate) <= tolerance) & (np.abs(x1 - coordinate) <= tolerance)
+        rows = np.flatnonzero(same)
+        if len(rows):
+            slots = counts[rows]
+            points[rows, slots, 0] = a[rows, other]
+            points[rows, slots, 1] = a[rows, 2]
+            counts[rows] += 1
+            slots = counts[rows]
+            points[rows, slots, 0] = b[rows, other]
+            points[rows, slots, 1] = b[rows, 2]
+            counts[rows] += 1
+        crosses = ((np.minimum(x0, x1) - tolerance <= coordinate) &
+                   (np.maximum(x0, x1) + tolerance >= coordinate) &
+                   (~same) & (np.abs(x1 - x0) > tolerance))
+        rows = np.flatnonzero(crosses)
+        if len(rows):
+            t = (coordinate - x0[rows]) / (x1[rows] - x0[rows])
+            u = a[rows, other] + t * (b[rows, other] - a[rows, other])
+            z = a[rows, 2] + t * (b[rows, 2] - a[rows, 2])
+            slots = counts[rows]
+            points[rows, slots, 0] = u
+            points[rows, slots, 1] = z
+            counts[rows] += 1
+    u = points[:, :, 0]
+    z = points[:, :, 1]
+    min_idx = np.argmin(np.where(np.isfinite(u), u, np.inf), axis=1)
+    max_idx = np.argmax(np.where(np.isfinite(u), u, -np.inf), axis=1)
+    u0 = u[np.arange(n), min_idx]
+    u1 = u[np.arange(n), max_idx]
+    z0 = z[np.arange(n), min_idx]
+    z1 = z[np.arange(n), max_idx]
+    keep = (counts >= 2) & np.isfinite(u0) & np.isfinite(u1) & (u1 - u0 > 1e-7) & (u1 > low) & (u0 < high)
+    if not np.any(keep):
+        return np.empty((0, 4), dtype=np.float64)
+    u0, u1, z0, z1 = u0[keep], u1[keep], z0[keep], z1[keep]
+    clipped0, clipped1 = np.maximum(u0, low), np.minimum(u1, high)
+    span = u1 - u0
+    return np.column_stack((
+        clipped0, clipped1,
+        z0 + ((clipped0 - u0) / span) * (z1 - z0),
+        z0 + ((clipped1 - u0) / span) * (z1 - z0),
+    ))
+
+
+def compare_seam_profiles(a: np.ndarray, b: np.ndarray, low: float, high: float,
+                          z_tolerance_m: float = 0.02) -> dict:
+    """Compare two independently built TIN height profiles along a shared partition edge."""
+    if high <= low:
+        return {"status": "NOT_APPLICABLE", "overlap_length_m": 0.0}
+    pieces = [np.asarray([low, high], dtype=np.float64)]
+    if len(a): pieces.append(a[:, :2].ravel())
+    if len(b): pieces.append(b[:, :2].ravel())
+    breaks = np.unique(np.concatenate(pieces))
+    breaks = breaks[(breaks >= low - 1e-7) & (breaks <= high + 1e-7)]
+    compared = left_only = right_only = uncovered = mismatch = 0.0
+    max_delta = abs_delta_integral = 0.0
+    intervals = 0
+    for u0, u1 in zip(breaks[:-1], breaks[1:]):
+        if u1 - u0 <= 1e-7: continue
+        mid = (u0 + u1) * 0.5
+        ia = np.flatnonzero((a[:, 0] <= mid) & (a[:, 1] >= mid)) if len(a) else np.empty(0, dtype=int)
+        ib = np.flatnonzero((b[:, 0] <= mid) & (b[:, 1] >= mid)) if len(b) else np.empty(0, dtype=int)
+        length = float(u1 - u0)
+        if len(ia) and len(ib):
+            sa, sb = a[ia[0]], b[ib[0]]
+            za0 = sa[2] + ((u0-sa[0])/(sa[1]-sa[0]))*(sa[3]-sa[2])
+            za1 = sa[2] + ((u1-sa[0])/(sa[1]-sa[0]))*(sa[3]-sa[2])
+            zb0 = sb[2] + ((u0-sb[0])/(sb[1]-sb[0]))*(sb[3]-sb[2])
+            zb1 = sb[2] + ((u1-sb[0])/(sb[1]-sb[0]))*(sb[3]-sb[2])
+            d0, d1 = abs(float(za0-zb0)), abs(float(za1-zb1))
+            delta_max = max(d0, d1)
+            compared += length; intervals += 1
+            max_delta = max(max_delta, delta_max)
+            abs_delta_integral += length * (d0+d1) * 0.5
+            if delta_max > z_tolerance_m: mismatch += length
+        elif len(ia): left_only += length
+        elif len(ib): right_only += length
+        else: uncovered += length
+    mean_delta = abs_delta_integral / compared if compared else None
+    status = "PASS" if compared >= (high-low)*0.999 and left_only+right_only+uncovered <= 0.02 and max_delta <= z_tolerance_m else ("NOT_ASSESSED" if compared == 0 else "WARNING")
+    return {"status":status,"overlap_length_m":float(high-low),"compared_length_m":compared,
+            "left_only_length_m":left_only,"right_only_length_m":right_only,"uncovered_length_m":uncovered,
+            "height_mismatch_over_tolerance_length_m":mismatch,
+            "max_absolute_height_difference_m":max_delta if compared else None,
+            "mean_absolute_height_difference_m":mean_delta,"height_tolerance_m":z_tolerance_m,
+            "compared_intervals":intervals}
+
+
 
 p=argparse.ArgumentParser()
 for n in ("root","geometry","coverage","old_laz","new_laz","ortho","builder","barris","report"):
@@ -59,23 +162,31 @@ for pkg in geom_report["building_meshes"]:
     if code not in wanted: continue
     pos=np.fromfile(a.root/"runtime"/pkg["buffers"]["positions"]["path"],dtype="<f4").reshape(-1,3)
     nor=np.fromfile(a.root/"runtime"/pkg["buffers"]["normals"]["path"],dtype="<f4").reshape(-1,3)
-    items=json.loads((a.root/"runtime"/pkg["items_path"]).read_text()); polys=[]; uparea=downarea=0.0; upn=downn=0
+    items=json.loads((a.root/"runtime"/pkg["items_path"]).read_text()); polys=[]
+    uparea=downarea=projected_area=0.0; upn=downn=projectedn=0
     for item in items:
         first=int(item["start_vertex"]); count=int(item["vertex_count"])
         if not count: continue
         origin=np.asarray(item["origin_float64"],dtype=np.float64)
-        tri=(pos[first:first+count].astype(np.float64)+origin).reshape(-1,3,3); nn=nor[first:first+count].reshape(-1,3,3)
+        tri=(pos[first:first+count].astype(np.float64)+origin).reshape(-1,3,3)
+        nn=nor[first:first+count].reshape(-1,3,3)
         p0,p1,p2=tri[:,0,:2],tri[:,1,:2],tri[:,2,:2]
-        cross=(p1[:,0]-p0[:,0])*(p2[:,1]-p0[:,1])-(p1[:,1]-p0[:,1])*(p2[:,0]-p0[:,0]); ar=np.abs(cross)*.5
-        nz=nn[:,:,2].mean(axis=1); up=nz>.9; down=nz<-.9
-        uparea+=float(ar[up].sum()); downarea+=float(ar[down].sum()); upn+=int(up.sum()); downn+=int(down.sum())
-        for i in np.flatnonzero(up & (ar>.01)):
+        cross=(p1[:,0]-p0[:,0])*(p2[:,1]-p0[:,1])-(p1[:,1]-p0[:,1])*(p2[:,0]-p0[:,0])
+        ar=np.abs(cross)*.5
+        nz=nn[:,:,2].mean(axis=1); up=nz>.9; down=nz<-.9; projected=ar>.01
+        uparea+=float(ar[up].sum()); downarea+=float(ar[down].sum()); projected_area+=float(ar[projected].sum())
+        upn+=int(up.sum()); downn+=int(down.sum()); projectedn+=int(projected.sum())
+        # Include sloped roofs as well as horizontal roof faces in the projected footprint.
+        for i in np.flatnonzero(projected):
             q=[tuple(map(float,p0[i])),tuple(map(float,p1[i])),tuple(map(float,p2[i]))]
-            polys.append({"type":"Polygon","coordinates":[[*q,q[0]] ]})
+            polys.append({"type":"Polygon","coordinates":[[*q,q[0]]]})
             if len(polys)>=8000:
                 building_masks[code] |= rasterize([(z,1) for z in polys],out_shape=shape2,transform=affine,dtype="uint8"); polys=[]
     if polys: building_masks[code] |= rasterize([(z,1) for z in polys],out_shape=shape2,transform=affine,dtype="uint8")
-    building_checks[code]={"upward_xy_area_m2":uparea,"downward_xy_area_m2":downarea,"upward_triangles":upn,"downward_triangles":downn,"relative_up_down_area_difference":abs(uparea-downarea)/max(uparea,1)}
+    building_checks[code]={"upward_xy_area_m2":uparea,"downward_xy_area_m2":downarea,
+        "projected_xy_triangle_area_sum_m2":projected_area,"upward_triangles":upn,
+        "downward_triangles":downn,"projected_xy_triangles":projectedn,
+        "relative_up_down_area_difference":abs(uparea-downarea)/max(uparea,1)}
 
 for tag,v in variants.items():
     m=v["manifest"]; out=v["out"]; terrain=np.zeros(shape2,dtype="uint8"); triangle_area=0.0; tri_count=0
