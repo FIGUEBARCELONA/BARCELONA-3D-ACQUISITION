@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import array
 import collections
+import gc
 import hashlib
 import json
 import math
@@ -101,6 +102,7 @@ def main():
             shutil.rmtree(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
 
+        doc = None
         try:
             doc = ezdxf.readfile(dxf_path, legacy_mode=False)
             msp = doc.modelspace()
@@ -330,7 +332,9 @@ def main():
 
         report["building_meshes"].append(entry)
         output_summary.append(entry)
-        del doc
+        if doc is not None:
+            del doc
+        gc.collect()
 
     ready = sum(1 for x in report["building_meshes"] if x["status"] == "MESH_BUFFERS_PREPARED")
     lines_ready = sum(1 for x in report.get("topography_lines", []) if x.get("status") == "THREEJS_LINES_READY")
