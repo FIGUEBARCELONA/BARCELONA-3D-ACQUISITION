@@ -42,7 +42,7 @@ jobs:
           run-id: 48784219200
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
-          path: work/runtime
+          path: output/F21_TIN_COMPARISON/runtime
       - name: Resolve verified full-scene orthophoto artifact
         id: ortho
         env:
@@ -99,7 +99,7 @@ jobs:
           manifest="$(find source/laz_additional -name F21_ICGC_LAZ_FULL_SCENE_COVERAGE_MANIFEST.json -print -quit)"
           python scripts/f21/compare_full_scene_tin_5m_8m.py \
             --root output/F21_TIN_COMPARISON \
-            --geometry work/runtime/reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json \
+            --geometry output/F21_TIN_COMPARISON/runtime/reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json \
             --coverage "$manifest" \
             --old-laz source/laz_originals \
             --new-laz source/laz_additional \
@@ -115,6 +115,9 @@ jobs:
           r=json.load(open(p))
           assert r["status"]=="COMPLETE"
           assert len(r["input_identity"]["laz_tiles"])==12
+          t5=r["variants"]["5m"]["source_coverage"]["tiles"]
+          t8=r["variants"]["8m"]["source_coverage"]["tiles"]
+          assert [(x["tile"],x["sha256"]) for x in t5]==[(x["tile"],x["sha256"]) for x in t8], "5m/8m LAZ inputs differ"
           assert set(r["variants"]["5m"]["per_barrio"])=={"01","08","09","10"}
           assert set(r["variants"]["8m"]["per_barrio"])=={"01","08","09","10"}
           for v in ("5m","8m"):
