@@ -224,6 +224,110 @@ async function loadTopographyLine(line, material) {
   worldGroup.add(object);
   return { object, segments: line.geometry.line_segment_count };
 }
+async function loadLidarAndOrthophoto() {
+  const base = new URL("data/F21_LIDAR_PILOT/", assetBase);
+  const imageryBase = new URL("imagery/", assetBase);
+  const manifest = await fetchJson(new URL("F21_LIDAR_PILOT_MANIFEST.json", base).href);
+  const orthoManifest = await fetchJson(new URL("F21_ORTHOPHOTO_PILOT_MANIFEST.json", imageryBase).href);
+  if (manifest.status !== "COMPLETE" || orthoManifest.status !== "COMPLETE") {
+    throw new Error("Les manifestos originals de LiDAR i ortofoto no estan complets.");
+  }
+  if (manifest.source_crs !== "EPSG:25831" || orthoManifest.crs !== "EPSG:25831") {
+    throw new Error("El CRS de LiDAR i ortofoto no coincideix amb EPSG:25831.");
+  }
+  const sourceOrigin = manifest.viewer_scene_origin_wcs;
+  if (!Array.isArray(sourceOrigin) || sourceOrigin.some((v, i) => Math.abs(v - sceneOrigin[i]) > 0.02)) {
+    throw new Error("L'origen local del LiDAR no coincideix amb la geometria municipal.");
+  }
+  const [positionsBuffer, indicesBuffer, sampleBuffer, rgbBuffer] = await Promise.all([
+    fetchBuffer(new URL("terrain_positions.f32", base).href),
+    fetchBuffer(new URL("terrain_indices.u32", base).href),
+    fetchBuffer(new URL("lidar_sample_positions.f32", base).href),
+    fetchBuffer(new URL("lidar_sample_rgb.u8", base).href),
+  ]);
+  const positions = new Float32Array(positionsBuffer);
+  const indices = new Uint32Array(indicesBuffer);
+  if (positions.length % 3 !== 0 || indices.length % 3 !== 0 ||
+      positions.length / 3 !== manifest.ground_vertex_count_unique_xy ||
+      indices.length / 3 !== manifest.terrain.triangle_count) {
+    throw new Error("Els buffers TIN no coincideixen amb els recomptes del manifest LiDAR.");
+  }
+  const bounds = manifest.pilot_bbox_epsg25831;
+  const orthoBounds = orthoManifest.mosaic_bbox_snapped_0_1m;
+  const uv = new Float32Array(positions.length / 3 * 2);
+  for (let i = 0; i < positions.length; i += 3) {
+    const east = positions[i] + sceneOrigin[0];
+    const north = positions[i + 1] + sceneOrigin[1];
+    const u = (east - orthoBounds.xmin) / (orthoBounds.xmax - orthoBounds.xmin);
+    const v = (north - orthoBounds.ymin) / (orthoBounds.ymax - orthoBounds.ymin);
+    uv[(i / 3) * 2] = u;
+    uv[(i / 3) * 2 + 1] = v;
+  }
+  const imageUrl = new URL("orthophoto_pilot_20cm_preview.jpg", imageryBase).href;
+  const texture = await new THREE.TextureLoader().loadAsync(imageUrl);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  const terrainGeometry = new THREE.BufferGeometry();
+  terrainGeometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+  terrainGeometry.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  terrainGeometry.setIndex(new THREE.BufferAttribute(indices, 1));
+  terrainGeometry.computeVertexNormals();
+  terrainGeometry.computeBoundingBox();
+  terrainGeometry.computeBoundingSphere();
+  const terrainMaterial = new THREE.MeshStandardMaterial({
+    map: texture,
+    roughness: 1,
+    metalness: 0,
+    side: THREE.DoubleSide
+  });
+  const terrain = new THREE.Mesh(terrainGeometry, terrainMaterial);
+  terrain.name = "Terreny TIN derivat de retorns LiDAR classificats com a terreny";
+  terrain.frustumCulled = true;
+  worldGroup.add(terrain);
+  addLayerControl(
+    "Terreny LiDAR + ortofoto ICGC",
+    terrain,
+    formatNumber(indices.length / 3) + " tri. · textura 20 cm",
+    true
+  );
+
+  const samplePositions = new Float32Array(sampleBuffer);
+  const sampleColors = new Uint8Array(rgbBuffer);
+  if (samplePositions.length % 3 !== 0 || sampleColors.length !== samplePositions.length) {
+    throw new Error("El núvol mostral LiDAR té buffers de posició/RGB inconsistents.");
+  }
+  const pointGeometry = new THREE.BufferGeometry();
+  pointGeometry.setAttribute("position", new THREE.BufferAttribute(samplePositions, 3));
+  pointGeometry.setAttribute("color", new THREE.BufferAttribute(sampleColors, 3, true));
+  pointGeometry.computeBoundingSphere();
+  const pointMaterial = new THREE.PointsMaterial({
+    size: 1.15,
+    sizeAttenuation: true,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.92,
+    depthWrite: false
+  });
+  const pointCloud = new THREE.Points(pointGeometry, pointMaterial);
+  pointCloud.name = "Mostra determinista del núvol LiDAR original";
+  worldGroup.add(pointCloud);
+  addLayerControl(
+    "Núvol de punts LiDAR (mostra 5%)",
+    pointCloud,
+    formatNumber(samplePositions.length / 3) + " punts",
+    false
+  );
+  return {
+    terrainVertices: positions.length / 3,
+    terrainTriangles: indices.length / 3,
+    lidarSamplePoints: samplePositions.length / 3,
+    orthophotoPreviewPixelSizeM: 0.2
+  };
+}
+
 function fitCamera() {
   worldGroup.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(worldGroup);
@@ -326,13 +430,17 @@ async function start() {
       );
     }
 
+    setProgress(96, "Carregant terreny LiDAR i ortofotografia original de l'ICGC…");
+    const surfaceSources = await loadLidarAndOrthophoto();
+    console.info("F21_SURFACE_SOURCES_READY", surfaceSources);
+
     byId("stat-tiles").textContent = formatNumber(report.building_meshes.length);
     byId("stat-entities").textContent = formatNumber(totalEntities);
     byId("stat-triangles").textContent = formatNumber(totalTriangles);
     byId("stat-lines").textContent = formatNumber(totalLineSegments);
     byId("scene-status").textContent = "GEOMETRIA ORIGINAL CARREGADA";
     setRuntimeState("VALIDAT");
-    setProgress(100, "Geometria municipal carregada al runtime Three.js 0.182.0.");
+    setProgress(100, "Geometria municipal, terreny LiDAR i ortofotografia carregats al runtime Three.js 0.182.0.");
     loadingPanel.classList.add("hidden");
     fitButton.disabled = false;
     resetButton.disabled = false;
