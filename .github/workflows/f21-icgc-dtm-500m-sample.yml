@@ -49,11 +49,11 @@ jobs:
               await page.locator('input[name="dwlFormatFme"][value="tif"]').check({force:true});
 
               const ring=[
-                [2.159852431008306,41.380607535001054],
-                [2.1658315188063675,41.38065103510425],
-                [2.1657739633277564,41.38515437585794],
-                [2.1597944631058885,41.38511086890683],
-                [2.159852431008306,41.380607535001054]
+                [429750,4581350],
+                [430250,4581350],
+                [430250,4581850],
+                [429750,4581850],
+                [429750,4581350]
               ];
               const geojson={
                 type:"FeatureCollection",
@@ -125,9 +125,9 @@ jobs:
                 status:"SAMPLE_DOWNLOADED",
                 product:"Model d'Elevacions del Terreny Lidar AMB 25cm 2022",
                 product_id:"171",format:"GeoTIFF",format_id:"tif",
-                source_crs:"EPSG:4326",
+                source_crs:"EPSG:25831",
                 requested_bbox_epsg25831:[429750,4581350,430250,4581850],
-                requested_bbox_wgs84:ring,
+                imported_geometry_crs:"EPSG:25831",
                 imported_bbox_epsg25831:state.coords,
                 suggested_filename:suggested,saved_file:target,
                 bytes:stat.size,sha256:hash,download_failure:failure,
