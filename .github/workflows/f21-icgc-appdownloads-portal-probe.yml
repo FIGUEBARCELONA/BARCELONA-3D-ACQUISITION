@@ -49,8 +49,22 @@ jobs:
               await page.waitForTimeout(1500);
               const denyCookies = page.locator('a[aria-label="deny cookies"]');
               if (await denyCookies.count()) await denyCookies.click();
-              await page.locator('a[href="#tabsfme-3"]').click();
+              await page.locator('a[href="#tabsfme-3"]:visible').click();
               await page.waitForTimeout(2500);
+              const scriptContents = await page.evaluate(async () => {
+                const wanted=[...document.scripts].map(s=>s.src).filter(src=>
+                  /customFunctions|downloads300926|controlsChangeRadioSerie/i.test(src)
+                );
+                return await Promise.all(wanted.map(async url=>{
+                  const response=await fetch(url);
+                  return {url,status:response.status,text:await response.text()};
+                }));
+              });
+              const helpFunction = await page.evaluate(() => ({
+                windowHelpImport:typeof window.windowHelpImport==="function"?window.windowHelpImport.toString():null,
+                windowHelpSearch:typeof window.windowHelpSearch==="function"?window.windowHelpSearch.toString():null,
+                globals:Object.keys(window).filter(k=>/map|area|fme|draw|download/i.test(k)).slice(0,200)
+              }));
               const snapshot = await page.evaluate(() => {
                 const visible = el => {
                   const r=el.getBoundingClientRect(),s=getComputedStyle(el);
