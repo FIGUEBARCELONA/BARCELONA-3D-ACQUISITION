@@ -60,7 +60,7 @@ jobs:
                 name:"F21_ICGC_DTM_500M_SAMPLE",
                 features:[{type:"Feature",properties:{name:"F21 official DTM 500m sample"},geometry:{type:"Polygon",coordinates:[ring]}}]
               };
-              fs.writeFileSync("/tmp/F21_ICGC_DTM_500M_SAMPLE.geojson",JSON.stringify(geojson));
+              fs.writeFileSync("/tmp/F21_ICGC_DTM_500M_SAMPLE.json",JSON.stringify(geojson));
               const uploadResponsePromise=page.waitForResponse(r=>
                 r.url().includes("/php/appdownloads/upload.php"),{timeout:60000}
               );
