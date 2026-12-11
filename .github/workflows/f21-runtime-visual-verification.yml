@@ -168,9 +168,6 @@ jobs:
               });
               await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
               await page.waitForTimeout(500);
-              const report = { result, browser: await browser.version(), console_errors: errors };
-              fs.writeFileSync("/tmp/F21_PILOT_VISUAL_VERIFICATION.json", JSON.stringify(report, null, 2) + "\n");
-              console.log("VISUAL_ACCEPTANCE_RESULT", JSON.stringify(report, null, 2));
               await page.screenshot({
                 path: "/tmp/F21_PILOT_VISUAL_VERIFICATION.png",
                 fullPage: false,
@@ -178,6 +175,40 @@ jobs:
                 animations: "disabled",
                 caret: "hide"
               });
+              const planRows = page.locator("#layer-controls .layer-control").filter({ hasText: "Planimetria 2D ·" });
+              const toggleResults = [];
+              for (let i = 0; i < await planRows.count(); i++) {
+                const input = planRows.nth(i).locator("input[type=checkbox]");
+                await input.check();
+                const checked = await input.isChecked();
+                await input.uncheck();
+                const unchecked = !(await input.isChecked());
+                toggleResults.push({ layer_index: i + 1, check_works: checked, uncheck_works: unchecked });
+              }
+              for (let i = 0; i < await planRows.count(); i++) {
+                await planRows.nth(i).locator("input[type=checkbox]").check();
+              }
+              const allTenState = await page.evaluate(() => {
+                const rows = [...document.querySelectorAll("#layer-controls .layer-control")];
+                const topo = rows.filter(row => row.textContent.includes("Topografia 3D ·") || row.textContent.includes("Planimetria 2D ·"));
+                return {
+                  topography_controls: topo.length,
+                  topography_checked: topo.filter(row => row.querySelector("input")?.checked).length,
+                  planimetric_2d_checked: topo.filter(row => row.textContent.includes("Planimetria 2D ·") && row.querySelector("input")?.checked).length,
+                  layer_labels: topo.map(row => row.querySelector("span")?.textContent || "")
+                };
+              });
+              await page.waitForTimeout(500);
+              await page.screenshot({
+                path: "/tmp/F21_PILOT_ALL_TEN_TOPOGRAPHY_LAYERS.png",
+                fullPage: false,
+                timeout: 180000,
+                animations: "disabled",
+                caret: "hide"
+              });
+              const report = { result, toggleResults, allTenState, browser: await browser.version(), console_errors: errors };
+              fs.writeFileSync("/tmp/F21_PILOT_VISUAL_VERIFICATION.json", JSON.stringify(report, null, 2) + "\n");
+              console.log("VISUAL_ACCEPTANCE_RESULT", JSON.stringify(report, null, 2));
               const numeric = value => Number(String(value || "").replace(/\D/g, ""));
               if (result.runtime_state !== "VALIDAT" ||
                   result.scene_status !== "GEOMETRIA ORIGINAL CARREGADA" ||
@@ -188,6 +219,11 @@ jobs:
                   result.elevated_topography_layers !== 4 ||
                   result.planimetric_2d_layers !== 6 ||
                   result.planimetric_2d_checked !== 0 ||
+                  toggleResults.length !== 6 ||
+                  toggleResults.some(item => !item.check_works || !item.uncheck_works) ||
+                  allTenState.topography_controls !== 10 ||
+                  allTenState.topography_checked !== 10 ||
+                  allTenState.planimetric_2d_checked !== 6 ||
                   numeric(result.mesh_entities) !== 54411 ||
                   numeric(result.triangles) !== 1843328 ||
                   numeric(result.line_segments) !== 2820592 ||
@@ -220,6 +256,7 @@ jobs:
           name: F21-ThreeJS-PILOT-VISUAL-VERIFICATION
           path: |
             /tmp/F21_PILOT_VISUAL_VERIFICATION.png
+            /tmp/F21_PILOT_ALL_TEN_TOPOGRAPHY_LAYERS.png
             /tmp/F21_PILOT_VISUAL_VERIFICATION.json
             /tmp/f21-viewer-http.log
           if-no-files-found: warn
