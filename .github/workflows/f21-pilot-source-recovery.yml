@@ -1,0 +1,39 @@
+name: F21 pilot source recovery
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-pilot-source-recovery.yml"
+      - "scripts/f21_pilot_acquire.py"
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install open geospatial readers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gdal-bin
+          python -m pip install --disable-pip-version-check ezdgn==0.3.0 "laspy[lazrs]" rasterio pyproj
+          if sudo apt-get install -y libredwg-tools; then
+            echo "LibreDWG tools installed"
+          else
+            echo "LibreDWG tools unavailable on this runner; originals remain preserved for later CAD conversion"
+          fi
+      - name: Download original sources and inspect headers
+        run: python scripts/f21_pilot_acquire.py
+      - name: Upload original source bundle and evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-source-recovery-20261211
+          path: |
+            data/F21/
+            reports/F21/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
