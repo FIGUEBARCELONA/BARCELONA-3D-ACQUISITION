@@ -202,9 +202,12 @@ jobs:
           }
           if (terrain.status !== "COMPLETE" || terrain.complete !== true || terrain.crs !== "EPSG:25831" ||
               terrain.source_coverage?.required_tile_count !== 12 || terrain.source_coverage?.tiles?.length !== 12 ||
+              !(terrain.source_coverage?.total_class_8_model_key_points > 0) ||
+              !(terrain.source_coverage?.total_class_2_and_8_terrain_points > 0) ||
+              !terrain.terrain?.source_classes?.includes(2) || !terrain.terrain?.source_classes?.includes(8) ||
               terrain.terrain?.mesh_tiles?.length !== 12 || terrain.terrain?.mesh_partition_count !== 12 ||
               terrain.terrain?.synthetic_vertices_added !== 0 || terrain.terrain?.interpolated_vertices_added !== 0) {
-            throw new Error("Full-scene terrain manifest failed its structural/source checks.");
+            throw new Error("Full-scene terrain manifest failed its class-2/class-8 source or structural checks.");
           }
           if (ortho.status !== "COMPLETE" || ortho.crs !== "EPSG:25831" ||
               ortho.runtime_preview_dimensions_pixels?.width !== 6821 ||
@@ -235,6 +238,9 @@ jobs:
             full_scene_lidar_tiles: terrain.source_coverage.required_tile_count,
             decoded_lidar_points: terrain.source_coverage.total_decoded_points,
             class_2_ground_returns: terrain.source_coverage.total_class_2_ground_points,
+            class_8_model_key_points: terrain.source_coverage.total_class_8_model_key_points,
+            class_2_and_8_terrain_source_points: terrain.source_coverage.total_class_2_and_8_terrain_points,
+            terrain_source_classes: terrain.terrain.source_classes,
             terrain_mesh_tiles: terrain.terrain.mesh_tiles.length,
             terrain_vertices: terrain.terrain.mesh_vertex_count_with_partition_duplicates,
             terrain_triangles: terrain.terrain.triangle_count,
