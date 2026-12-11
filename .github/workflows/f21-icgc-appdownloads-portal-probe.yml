@@ -47,8 +47,6 @@ jobs:
                 waitUntil: "networkidle", timeout: 120000
               });
               await page.waitForTimeout(1500);
-              const denyCookies = page.locator('a[aria-label="deny cookies"]');
-              if (await denyCookies.count()) await denyCookies.click();
               await page.locator('a[href="#tabsfme-3"]:visible').click();
               await page.waitForTimeout(2500);
               const scriptContents = await page.evaluate(async () => {
