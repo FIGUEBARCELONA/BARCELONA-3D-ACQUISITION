@@ -1,0 +1,9 @@
+{
+  "name": "barcelona-3d-f21-pilot",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": { "build": "vite build" },
+  "dependencies": { "three": "0.182.0" },
+  "devDependencies": { "vite": "6.3.5" }
+}
