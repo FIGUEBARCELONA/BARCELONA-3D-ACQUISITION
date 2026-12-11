@@ -289,6 +289,168 @@ def build_mesh_tiles(
     return mesh_tiles, total_vertices, total_triangles, total_area, rejection_counts
 
 
+def build_mesh_tiles_global(
+    best_xyz: np.ndarray,
+    best_valid: np.ndarray,
+    scene: dict,
+    origin: list[float],
+    out_dir: Path,
+    cell_size: float,
+    max_edge: float,
+) -> tuple[list[dict], int, int, float, dict]:
+    """Build one deterministic global Delaunay, then split accepted faces into 1 km runtime tiles."""
+    rows, columns = np.nonzero(best_valid)
+    all_xyz = best_xyz[rows, columns]
+    if len(all_xyz) < 3:
+        raise SystemExit("Insufficient source-backed ground returns for global Delaunay.")
+
+    # Translation does not alter Delaunay topology and improves Qhull conditioning.
+    points_xy = np.ascontiguousarray(
+        all_xyz[:, :2] - np.asarray([scene["xmin"], scene["ymin"]], dtype=np.float64),
+        dtype=np.float64,
+    )
+    try:
+        triangulation = Delaunay(points_xy)
+    except QhullError as exc:
+        raise SystemExit(f"Global Delaunay failed for the full LiDAR scene: {exc}") from exc
+    simplices = np.asarray(triangulation.simplices, dtype=np.int32)
+    del triangulation
+
+    x_start = math.floor(scene["xmin"] / 1000.0) * 1000
+    y_start = math.floor(scene["ymin"] / 1000.0) * 1000
+    x_stop = math.ceil(scene["xmax"] / 1000.0) * 1000
+    y_stop = math.ceil(scene["ymax"] / 1000.0) * 1000
+    tile_triangle_indices: dict[str, list[np.ndarray]] = {}
+    for tile_y in range(int(y_start), int(y_stop), 1000):
+        for tile_x in range(int(x_start), int(x_stop), 1000):
+            tile_triangle_indices[f"e{tile_x}_n{tile_y}"] = []
+
+    rejection_counts = {
+        "candidate_triangles_in_core": 0,
+        "candidate_triangles_including_halo": int(len(simplices)),
+        "discarded_max_edge": 0,
+        "discarded_max_edge_area_m2": 0.0,
+        "max_discarded_edge_length_m": 0.0,
+        "discarded_area": 0,
+        "discarded_area_m2": 0.0,
+        "discarded_outside_partition_core": 0,
+        "accepted_triangles": 0,
+        "accepted_triangle_area_m2": 0.0,
+    }
+    edge_limit_squared = max_edge * max_edge
+    chunk_size = 250_000
+
+    for start in range(0, len(simplices), chunk_size):
+        tri_indices = simplices[start:start + chunk_size]
+        tri_xy = points_xy[tri_indices]
+        a, b, c = tri_xy[:, 0, :], tri_xy[:, 1, :], tri_xy[:, 2, :]
+        ab, bc, ca = b - a, c - b, a - c
+        ab2 = np.einsum("ij,ij->i", ab, ab)
+        bc2 = np.einsum("ij,ij->i", bc, bc)
+        ca2 = np.einsum("ij,ij->i", ca, ca)
+        max_edge2 = np.maximum(np.maximum(ab2, bc2), ca2)
+        cross = ab[:, 0] * (c[:, 1] - a[:, 1]) - ab[:, 1] * (c[:, 0] - a[:, 0])
+        area = np.abs(cross) * 0.5
+        centroid_x = (a[:, 0] + b[:, 0] + c[:, 0]) / 3.0 + scene["xmin"]
+        centroid_y = (a[:, 1] + b[:, 1] + c[:, 1]) / 3.0 + scene["ymin"]
+        in_scene = (
+            (centroid_x >= scene["xmin"]) & (centroid_x <= scene["xmax"]) &
+            (centroid_y >= scene["ymin"]) & (centroid_y <= scene["ymax"])
+        )
+        within_edge = max_edge2 <= edge_limit_squared
+        valid_area = area > 0.02
+        keep = in_scene & within_edge & valid_area
+
+        long_edge_rejected = in_scene & ~within_edge
+        area_rejected = in_scene & within_edge & ~valid_area
+        rejection_counts["candidate_triangles_in_core"] += int(np.count_nonzero(in_scene))
+        rejection_counts["discarded_max_edge"] += int(np.count_nonzero(long_edge_rejected))
+        rejection_counts["discarded_max_edge_area_m2"] += float(np.sum(area[long_edge_rejected]))
+        if np.any(long_edge_rejected):
+            rejection_counts["max_discarded_edge_length_m"] = max(
+                rejection_counts["max_discarded_edge_length_m"],
+                float(np.sqrt(np.max(max_edge2[long_edge_rejected]))),
+            )
+        rejection_counts["discarded_area"] += int(np.count_nonzero(area_rejected))
+        rejection_counts["discarded_area_m2"] += float(np.sum(area[area_rejected]))
+        rejection_counts["discarded_outside_partition_core"] += int(np.count_nonzero(~in_scene))
+        rejection_counts["accepted_triangles"] += int(np.count_nonzero(keep))
+        rejection_counts["accepted_triangle_area_m2"] += float(np.sum(area[keep]))
+
+        if not np.any(keep):
+            continue
+        kept_indices = tri_indices[keep]
+        kept_x = np.floor(centroid_x[keep] / 1000.0).astype(np.int64) * 1000
+        kept_y = np.floor(centroid_y[keep] / 1000.0).astype(np.int64) * 1000
+        kept_x = np.clip(kept_x, x_start, x_stop - 1000)
+        kept_y = np.clip(kept_y, y_start, y_stop - 1000)
+        tile_pairs = np.column_stack((kept_x, kept_y))
+        for tile_x, tile_y in np.unique(tile_pairs, axis=0):
+            tile_id = f"e{int(tile_x)}_n{int(tile_y)}"
+            if tile_id not in tile_triangle_indices:
+                raise SystemExit(f"Global Delaunay produced an unassignable core tile: {tile_id}.")
+            owned = (kept_x == tile_x) & (kept_y == tile_y)
+            tile_triangle_indices[tile_id].append(kept_indices[owned].copy())
+
+    mesh_dir = out_dir / "mesh_tiles"
+    mesh_dir.mkdir(parents=True, exist_ok=True)
+    mesh_tiles = []
+    total_vertices = total_triangles = 0
+    total_area = float(rejection_counts["accepted_triangle_area_m2"])
+
+    for tile_y in range(int(y_start), int(y_stop), 1000):
+        for tile_x in range(int(x_start), int(x_stop), 1000):
+            core = {
+                "xmin": max(scene["xmin"], float(tile_x)),
+                "ymin": max(scene["ymin"], float(tile_y)),
+                "xmax": min(scene["xmax"], float(tile_x + 1000)),
+                "ymax": min(scene["ymax"], float(tile_y + 1000)),
+            }
+            tile_id = f"e{tile_x}_n{tile_y}"
+            chunks = tile_triangle_indices[tile_id]
+            if not chunks:
+                raise SystemExit(f"No supported global-Delaunay terrain triangles for partition {tile_id}.")
+            selected_triangles = np.concatenate(chunks, axis=0)
+            used, inverse = np.unique(selected_triangles.reshape(-1), return_inverse=True)
+            used_xyz = all_xyz[used]
+            local_positions = np.empty((len(used_xyz), 3), dtype="<f4")
+            local_positions[:, 0] = used_xyz[:, 0] - origin[0]
+            local_positions[:, 1] = used_xyz[:, 1] - origin[1]
+            local_positions[:, 2] = used_xyz[:, 2] - origin[2]
+            indices = inverse.astype("<u4", copy=False).reshape(-1, 3)
+
+            positions_name = f"{tile_id}_positions.f32"
+            indices_name = f"{tile_id}_indices.u32"
+            local_positions.tofile(mesh_dir / positions_name)
+            indices.tofile(mesh_dir / indices_name)
+            tri_xy = points_xy[selected_triangles]
+            a, b, c = tri_xy[:, 0, :], tri_xy[:, 1, :], tri_xy[:, 2, :]
+            cross = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+            chosen_area = float(np.abs(cross).sum() * 0.5)
+            vertex_count = int(len(local_positions))
+            triangle_count = int(len(indices))
+            total_vertices += vertex_count
+            total_triangles += triangle_count
+            mesh_tiles.append({
+                "id": tile_id,
+                "core_bounds_epsg25831": core,
+                "positions_file": f"mesh_tiles/{positions_name}",
+                "indices_file": f"mesh_tiles/{indices_name}",
+                "vertex_count": vertex_count,
+                "triangle_count": triangle_count,
+                "triangle_area_m2": chosen_area,
+                "vertex_bounds_epsg25831": {
+                    "xmin": float(np.min(used_xyz[:, 0])),
+                    "ymin": float(np.min(used_xyz[:, 1])),
+                    "xmax": float(np.max(used_xyz[:, 0])),
+                    "ymax": float(np.max(used_xyz[:, 1])),
+                },
+            })
+            del selected_triangles, used, inverse, used_xyz, local_positions, indices
+
+    return mesh_tiles, total_vertices, total_triangles, total_area, rejection_counts
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--geometry-report", required=True, type=Path)
@@ -300,6 +462,7 @@ def main() -> None:
     parser.add_argument("--cell-size-m", type=float, default=2.0)
     parser.add_argument("--max-triangle-edge-m", type=float, default=5.0)
     parser.add_argument("--partition-halo-m", type=float, default=10.0)
+    parser.add_argument("--triangulation-mode", choices=("global", "partitioned"), default="global")
     parser.add_argument("--point-sample-stride", type=int, default=100)
     args = parser.parse_args()
 
@@ -479,10 +642,16 @@ def main() -> None:
         raise SystemExit(f"Unexpectedly sparse full-scene ground grid: {valid_cells} occupied cells.")
 
     args.output_root.mkdir(parents=True, exist_ok=True)
-    mesh_tiles, total_vertices, total_triangles, total_area, rejection_counts = build_mesh_tiles(
-        best_xyz, best_valid, scene, origin, args.output_root,
-        args.cell_size_m, args.max_triangle_edge_m, args.partition_halo_m,
-    )
+    if args.triangulation_mode == "global":
+        mesh_tiles, total_vertices, total_triangles, total_area, rejection_counts = build_mesh_tiles_global(
+            best_xyz, best_valid, scene, origin, args.output_root,
+            args.cell_size_m, args.max_triangle_edge_m,
+        )
+    else:
+        mesh_tiles, total_vertices, total_triangles, total_area, rejection_counts = build_mesh_tiles(
+            best_xyz, best_valid, scene, origin, args.output_root,
+            args.cell_size_m, args.max_triangle_edge_m, args.partition_halo_m,
+        )
     if len(mesh_tiles) != 12 or total_vertices < 500_000 or total_triangles < 500_000:
         raise SystemExit("The full-scene terrain mesh does not meet minimum coverage thresholds.")
 
@@ -520,12 +689,13 @@ def main() -> None:
             "tiles": input_records,
         },
         "terrain": {
-            "method": "Delaunay triangulation in 1 km partitions over actual ICGC class-2 ground returns and class-8 model key points, selected nearest to each 2 m XY grid-cell centre.",
+            "method": ("One global Delaunay triangulation over actual ICGC class-2 ground returns and class-8 model key points, selected nearest to each 2 m XY grid-cell centre; accepted triangles are assigned to 1 km runtime partitions by centroid." if args.triangulation_mode == "global" else "Delaunay triangulation in 1 km partitions over actual ICGC class-2 ground returns and class-8 model key points, selected nearest to each 2 m XY grid-cell centre."),
+            "triangulation_mode": args.triangulation_mode,
             "source_classes": [2, 8],
             "source_class_names": {"2": "Ground", "8": "Model key points"},
             "grid_cell_size_m": args.cell_size_m,
             "maximum_triangle_edge_m": args.max_triangle_edge_m,
-            "partition_halo_m": args.partition_halo_m,
+            "partition_halo_m": args.partition_halo_m if args.triangulation_mode == "partitioned" else None,
             "selected_ground_vertices": valid_cells,
             "mesh_vertex_count_with_partition_duplicates": total_vertices,
             "triangle_count": total_triangles,
