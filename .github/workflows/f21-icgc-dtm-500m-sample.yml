@@ -64,7 +64,7 @@ jobs:
               const uploadResponsePromise=page.waitForResponse(r=>
                 r.url().includes("/php/appdownloads/upload.php"),{timeout:60000}
               );
-              await page.locator("#fileupload").setInputFiles("/tmp/F21_ICGC_DTM_500M_SAMPLE.geojson");
+              await page.locator("#fileupload").setInputFiles("/tmp/F21_ICGC_DTM_500M_SAMPLE.json");
               const uploadResponse=await uploadResponsePromise;
               let uploadResult=null;
               try { uploadResult=await uploadResponse.json(); } catch(e) { uploadResult={parse_error:String(e)}; }
