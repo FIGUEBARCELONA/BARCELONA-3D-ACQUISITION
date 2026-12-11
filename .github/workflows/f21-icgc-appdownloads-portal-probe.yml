@@ -46,7 +46,11 @@ jobs:
               await page.goto("https://visors.icgc.cat/appdownloads/", {
                 waitUntil: "networkidle", timeout: 120000
               });
-              await page.waitForTimeout(5000);
+              await page.waitForTimeout(1500);
+              const denyCookies = page.locator('a[aria-label="deny cookies"]');
+              if (await denyCookies.count()) await denyCookies.click();
+              await page.locator('a[href="#tabsfme-3"]').click();
+              await page.waitForTimeout(2500);
               const snapshot = await page.evaluate(() => {
                 const visible = el => {
                   const r=el.getBoundingClientRect(),s=getComputedStyle(el);
@@ -60,6 +64,17 @@ jobs:
                   title:document.title,
                   url:location.href,
                   body_text:(document.body?.innerText||"").slice(0,18000),
+                  radios:[...document.querySelectorAll('input[type="radio"]')].map(el=>({
+                    name:el.name||null,value:el.value||null,id:el.id||null,checked:el.checked,
+                    visible:visible(el),parent_text:(el.parentElement?.innerText||"").trim().slice(0,800),
+                    grandparent_text:(el.parentElement?.parentElement?.innerText||"").trim().slice(0,1200),
+                    html:el.parentElement?.outerHTML?.slice(0,1800)||null
+                  })),
+                  format_candidates:[...document.querySelectorAll("img,button,a,label,input")].filter(visible).filter(el=>
+                    /tiff?|GeoTiff/i.test([el.innerText,el.alt,el.title,el.value,el.getAttribute("data-format")].join(" "))
+                  ).map(el=>({tag:el.tagName,type:el.type||null,id:el.id||null,name:el.name||null,
+                    text:(el.innerText||"").trim().slice(0,300),alt:el.alt||null,title:el.title||null,
+                    value:el.value||null,html:el.outerHTML.slice(0,1500)})),
                   controls:[...document.querySelectorAll("input,select,button,textarea,[role=button],[role=combobox]")].filter(visible).map(el=>({
                     tag:el.tagName,type:el.type||null,id:el.id||null,name:el.name||null,
                     text:(el.innerText||el.value||"").trim().slice(0,500),
@@ -74,7 +89,7 @@ jobs:
                   canvases:[...document.querySelectorAll("canvas")].map(c=>({width:c.width,height:c.height,classes:c.className}))
                 };
               });
-              await page.screenshot({path:"output/F21_ICGC_APPDOWNLOADS_PROBE/portal.png",fullPage:true,timeout:60000});
+              await page.screenshot({path:"output/F21_ICGC_APPDOWNLOADS_PROBE/elevations-tab.png",fullPage:true,timeout:60000});
               require("fs").writeFileSync("output/F21_ICGC_APPDOWNLOADS_PROBE/dom.json",JSON.stringify(snapshot,null,2)+"\n");
               require("fs").writeFileSync("output/F21_ICGC_APPDOWNLOADS_PROBE/network.json",JSON.stringify({requests,failed},null,2)+"\n");
               console.log("ICGC_APPDOWNLOADS_DOM",JSON.stringify(snapshot));
