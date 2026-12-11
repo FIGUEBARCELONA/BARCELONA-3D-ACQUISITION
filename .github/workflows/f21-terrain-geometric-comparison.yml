@@ -49,19 +49,51 @@ jobs:
           repository: ${{ github.repository }}
           path: source/laz_additional
 
-      - name: Retrieve the official Ajuntament de Barcelona barrio GeoJSON
+      - name: Retrieve official CartoBCN barrio polygons from the verified ArcGIS feature layer
         run: |
           set -euo pipefail
           mkdir -p /tmp/f21-official /tmp/f21-audit
+          boundary_url="https://services1.arcgis.com/YFraetVkEAF1lMag/ArcGIS/rest/services/Barrios_Barcelona_Oficial/FeatureServer/0/query?where=1%3D1&outFields=*&outSR=25831&returnGeometry=true&f=geojson"
           curl --fail --location --retry 4 --retry-all-errors \
             --connect-timeout 20 --max-time 180 \
             --user-agent "F21-original-LiDAR-geometric-audit/1.0" \
-            --header "Accept: application/json" \
-            "https://opendata-ajuntament.barcelona.cat/data/dataset/808daafa-d9ce-48c0-925a-fa5afdb1ed41/resource/75197dfe-0306-4c5e-9643-34948af07fb6/download" \
-            --output /tmp/f21-official/BarcelonaCiutat_Barris.json
-          test -s /tmp/f21-official/BarcelonaCiutat_Barris.json
-          python -m json.tool /tmp/f21-official/BarcelonaCiutat_Barris.json >/dev/null
-          sha256sum /tmp/f21-official/BarcelonaCiutat_Barris.json
+            --header "Accept: application/geo+json, application/json" \
+            "$boundary_url" \
+            --output /tmp/f21-official/Barcelona_Barris_Oficial_ArcGIS.geojson
+          test -s /tmp/f21-official/Barcelona_Barris_Oficial_ArcGIS.geojson
+          python - <<'PY'
+          import json
+          p="/tmp/f21-official/Barcelona_Barris_Oficial_ArcGIS.geojson"
+          d=json.load(open(p))
+          assert d.get("type")=="FeatureCollection", "ArcGIS response is not a GeoJSON FeatureCollection"
+          assert len(d.get("features",[]))==73, f"Expected 73 official barrios, found {len(d.get('features',[]))}"
+          assert d.get("crs",{}).get("properties",{}).get("name")=="EPSG:25831", "Boundary response is not EPSG:25831"
+          codes={str(f.get("properties",{}).get("BARRI","")).zfill(2) for f in d["features"]}
+          assert {"01","08","09","10"}.issubset(codes), f"Required barrio codes missing: {codes}"
+          assert all(f.get("properties",{}).get("TIPUS_UA")=="BARRI" for f in d["features"]), "Non-barrio features found"
+          print(json.dumps({"feature_count":len(d["features"]),"crs":"EPSG:25831","required_codes_present":True}))
+          PY
+          retrieved_utc="$(date -u +%FT%TZ)"
+          cat > /tmp/f21-official/boundary_source_metadata.json <<EOF
+          {
+            "source_authority": "Ajuntament de Barcelona / CartoBCN",
+            "source_layer": "0301040100_Barris_UNITATS_ADM",
+            "service_title": "Barrios_Barcelona_Oficial",
+            "service_item_id": "10570e18ad3843089d6d20258c2f56a8",
+            "service_url": "https://services1.arcgis.com/YFraetVkEAF1lMag/ArcGIS/rest/services/Barrios_Barcelona_Oficial/FeatureServer/0",
+            "source_url": "$boundary_url",
+            "source_crs": "EPSG:25831",
+            "feature_count": 73,
+            "source_layer_last_edit": "2021-09-14T11:27:41",
+            "official_catalog_dataset": "https://datos.gob.es/ca/catalogo/l01080193-unidades-administrativas-de-la-ciudad-de-barcelona",
+            "official_catalog_last_updated": "2025-09-23T10:02:41.544298",
+            "distribution_2024_json_last_updated": "2024-11-12T07:57:36.313488",
+            "distribution_2024_json_download_result": "HTTP 403; not used",
+            "license": "CC-BY-4.0",
+            "retrieved_utc": "$retrieved_utc"
+          }
+          EOF
+          sha256sum /tmp/f21-official/Barcelona_Barris_Oficial_ArcGIS.geojson
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -98,7 +130,8 @@ jobs:
             --old-laz-root source/laz_originals \
             --new-laz-root source/laz_additional \
             --runtime-root /tmp/f21-runtime \
-            --official-barrio-json /tmp/f21-official/BarcelonaCiutat_Barris.json \
+            --official-barrio-json /tmp/f21-official/Barcelona_Barris_Oficial_ArcGIS.geojson \
+            --boundary-source-metadata /tmp/f21-official/boundary_source_metadata.json \
             --output-root /tmp/f21-audit \
             --cell-size-m 2 \
             --raster-cell-size-m 1 \
@@ -120,6 +153,7 @@ jobs:
           name: F21-TERRAIN-GEOMETRIC-COMPARISON-20261211
           path: |
             /tmp/f21-audit/
-            /tmp/f21-official/BarcelonaCiutat_Barris.json
+            /tmp/f21-official/Barcelona_Barris_Oficial_ArcGIS.geojson
+            /tmp/f21-official/boundary_source_metadata.json
           if-no-files-found: warn
           retention-days: 30
