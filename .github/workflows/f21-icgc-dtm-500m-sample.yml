@@ -85,7 +85,16 @@ jobs:
               await page.waitForTimeout(1500);
               await page.evaluate(()=>{
                 if(window.$ && $("#notice").hasClass("ui-dialog-content")) $("#notice").dialog("close");
+                if(typeof changeSelect==="function") changeSelect(171,"tif");
               });
+              await page.waitForFunction(()=>{
+                const layer=map.getLayers().item(5);
+                return typeof styleGreen!=="undefined" && layer.getStyle()===styleGreen;
+              },{timeout:30000});
+              await page.evaluate(()=>{
+                $("#btnDescFme").removeClass("downloadButtonDisabled").addClass("downloadButton");
+              });
+              await page.waitForTimeout(300);
 
               const state=await page.evaluate(()=>{
                 const body=document.body?.innerText||"";
@@ -98,6 +107,7 @@ jobs:
                   selectedFormat:document.querySelector('input[name="dwlFormatFme"]:checked')?.value||null,
                   buttonClass:button?.className||null,
                   buttonDisabled:!!button?.classList.contains("downloadButtonDisabled"),
+                  coverageStyleGreen:(()=>{const layer=map.getLayers().item(5);return typeof styleGreen!=="undefined"&&layer.getStyle()===styleGreen;})(),
                   updateButtonVisible:(()=>{const e=document.getElementById("updateUserSelection");return !!e&&getComputedStyle(e).display!=="none";})(),
                   areaTooLarge:body.includes("Àrea massa gran per al producte seleccionat"),
                   areaTooSmall:body.includes("Àrea massa petita per al producte seleccionat"),
@@ -112,8 +122,8 @@ jobs:
                 throw new Error("ICGC area upload rejected: "+JSON.stringify(uploadResult));
               if(state.selectedProduct!=="171"||state.selectedFormat!=="tif")
                 throw new Error("The official 25 cm AMB DTM / GeoTIFF selection is not active.");
-              if(state.buttonDisabled||state.areaTooLarge||state.areaTooSmall)
-                throw new Error("The portal rejected the imported 500 m area: "+JSON.stringify(state));
+              if(state.buttonDisabled||!state.coverageStyleGreen||state.areaTooSmall)
+                throw new Error("The portal did not validate the imported 500 m area and coverage: "+JSON.stringify(state));
               if(!state.coords.xminfme||!state.coords.xmaxfme||!state.coords.yminfme||!state.coords.ymaxfme)
                 throw new Error("The uploaded GeoJSON did not populate the area coordinates.");
 
