@@ -68,24 +68,27 @@ def find_laz(old,new,expected):
 
 def load_barrios(path):
     data=json.loads(Path(path).read_text()); features=data.get("features") if isinstance(data,dict) else data
-    if not isinstance(features,list): raise SystemExit("Official barrio JSON is not a FeatureCollection.")
+    if not isinstance(features,list): raise SystemExit("Official barrio source is not a GeoJSON FeatureCollection.")
+    if len(features)!=73: raise SystemExit(f"Official barrio layer feature count changed: expected 73, found {len(features)}.")
     selected={}; meta={}
     for f in features:
-        props=f.get("properties") or {}; text=norm(" ".join(map(str,props.values())))
-        for code,needle in WANTED.items():
-            if needle in text:
-                if code in selected: raise SystemExit(f"Multiple official polygons matched barrio {code}")
-                g=shape(f["geometry"]); crsobj=data.get("crs") if isinstance(data,dict) else None
-                cname=str((crsobj or {}).get("properties",{}).get("name","")); m=re.search(r"EPSG(?::|::|/)(\d+)$",cname,re.I)
-                if m: src=f"EPSG:{m.group(1)}"
-                else:
-                    x0,y0,x1,y1=g.bounds
-                    if max(abs(x0),abs(x1))<=180 and max(abs(y0),abs(y1))<=90: src="EPSG:4326"
-                    elif 200000<x0<700000 and 4000000<y0<5000000: src="EPSG:25831"
-                    else: raise SystemExit(f"Unrecognised barrio CRS: {g.bounds}")
-                if src!="EPSG:25831": g=transform_geom(Transformer.from_crs(src,"EPSG:25831",always_xy=True).transform,g)
-                if not g.is_valid or g.is_empty or g.area<=0: raise SystemExit(f"Invalid official polygon {code}")
-                selected[code]=g; meta[code]={"properties":props,"source_crs":src,"area_m2":float(g.area),"bounds":list(g.bounds)}
+        props=f.get("properties") or {}
+        code=str(props.get("BARRI","")).zfill(2)
+        if code not in WANTED: continue
+        name=norm(props.get("NOM",""))
+        if WANTED[code] not in name: raise SystemExit(f"Official BARRI code/name mismatch: {code} / {props.get('NOM')}")
+        if code in selected: raise SystemExit(f"Duplicate official polygon for barrio {code}")
+        g=shape(f["geometry"]); crsobj=data.get("crs") if isinstance(data,dict) else None
+        cname=str((crsobj or {}).get("properties",{}).get("name","")); m=re.search(r"EPSG(?::|::|/)(\\d+)$",cname,re.I)
+        if m: src=f"EPSG:{m.group(1)}"
+        else:
+            x0,y0,x1,y1=g.bounds
+            if max(abs(x0),abs(x1))<=180 and max(abs(y0),abs(y1))<=90: src="EPSG:4326"
+            elif 200000<x0<700000 and 4000000<y0<5000000: src="EPSG:25831"
+            else: raise SystemExit(f"Unrecognised official barrio CRS: {g.bounds}")
+        if src!="EPSG:25831": g=transform_geom(Transformer.from_crs(src,"EPSG:25831",always_xy=True).transform,g)
+        if not g.is_valid or g.is_empty or g.area<=0: raise SystemExit(f"Invalid official polygon {code}")
+        selected[code]=g; meta[code]={"properties":props,"source_crs":src,"area_m2":float(g.area),"bounds":list(g.bounds)}
     if set(selected)!=set(WANTED): raise SystemExit(f"Missing official polygons: {sorted(set(WANTED)-set(selected))}")
     union=unary_union(list(selected.values()))
     return selected,meta,union,float(sum(g.area for g in selected.values())-union.area)
@@ -155,9 +158,11 @@ def main():
         ap.add_argument("--"+name,required=True,type=Path)
     ap.add_argument("--cell-size-m",type=float,default=2.0)
     ap.add_argument("--raster-cell-size-m",type=float,default=1.0)
+    ap.add_argument("--boundary-source-metadata",required=True,type=Path)
     ap.add_argument("--partition-halo-m",type=float,default=10.0)
     a=ap.parse_args()
     geometry=json.loads(a.geometry_report.read_text()); coverage=json.loads(a.coverage_manifest.read_text())
+    boundary_source=json.loads(a.boundary_source_metadata.read_text())
     manifest_path=a.runtime_root/"data/F21_LIDAR_FULL_SCENE/F21_LIDAR_FULL_SCENE_MANIFEST.json"
     manifest=json.loads(manifest_path.read_text()); scene,origin=scene_bounds(geometry)
     if coverage.get("status")!="COMPLETE" or coverage.get("complete") is not True or coverage.get("crs")!="EPSG:25831" or coverage.get("required_tile_count")!=12:
@@ -272,7 +277,7 @@ def main():
     per_results={}
     for code,g in barrios.items():
         bm=barrio_masks[code]; building=(buildings>0)&bm; open_ground=bm&~building
-        name=next((str(v) for v in bmeta[code]["properties"].values() if isinstance(v,str) and WANTED[code] in norm(v)),code)
+        name=str(bmeta[code]["properties"].get("NOM",code))
         item={"name":name,"official_polygon_area_m2":float(g.area),"rasterized_barrio_area_m2":float(bm.sum()*pixel),
               "rasterization_boundary_delta_m2":float(bm.sum()*pixel-g.area),"building_footprint_area_m2":float(building.sum()*pixel),
               "open_ground_area_m2":float(open_ground.sum()*pixel),"building_mesh_check":bchecks[code],"thresholds":{}}
@@ -318,7 +323,7 @@ def main():
       "crs":"EPSG:25831","input_identity":{
         "geometry_report_sha256":sha(a.geometry_report),"coverage_manifest_sha256":sha(a.coverage_manifest),
         "runtime_8m_manifest_sha256":sha(manifest_path),"official_barrio_resource_sha256":sha(a.official_barrio_json),
-        "official_barrio_resource_url":"https://opendata-ajuntament.barcelona.cat/data/dataset/808daafa-d9ce-48c0-925a-fa5afdb1ed41/resource/75197dfe-0306-4c5e-9643-34948af07fb6/download",
+        "official_barrio_resource_url":boundary_source.get("source_url"),"official_barrio_source_metadata":boundary_source,
         "official_boundaries":bmeta,"official_polygon_union_area_m2":float(union.area),
         "official_polygon_overlap_excess_area_m2":overlap_excess,"laz_tiles":input_records,
         "laz_total_decoded_points":total_points,"laz_class2_ground_points":total2,"laz_class8_keypoints":total8,
