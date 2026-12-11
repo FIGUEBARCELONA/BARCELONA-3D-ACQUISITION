@@ -206,7 +206,28 @@ jobs:
                 animations: "disabled",
                 caret: "hide"
               });
-              const report = { result, toggleResults, allTenState, browser: await browser.version(), console_errors: errors };
+              const buildingRows = page.locator("#layer-controls .layer-control").filter({ hasText: "Edificació ·" });
+              const elevatedRows = page.locator("#layer-controls .layer-control").filter({ hasText: "Topografia 3D ·" });
+              for (let i = 0; i < await buildingRows.count(); i++) await buildingRows.nth(i).locator("input[type=checkbox]").uncheck();
+              for (let i = 0; i < await elevatedRows.count(); i++) await elevatedRows.nth(i).locator("input[type=checkbox]").uncheck();
+              const planimetricOnlyState = await page.evaluate(() => {
+                const rows = [...document.querySelectorAll("#layer-controls .layer-control")];
+                const checked = row => !!row.querySelector("input")?.checked;
+                return {
+                  building_checked: rows.filter(row => row.textContent.includes("Edificació ·") && checked(row)).length,
+                  elevated_3d_checked: rows.filter(row => row.textContent.includes("Topografia 3D ·") && checked(row)).length,
+                  planimetric_2d_checked: rows.filter(row => row.textContent.includes("Planimetria 2D ·") && checked(row)).length
+                };
+              });
+              await page.waitForTimeout(500);
+              await page.screenshot({
+                path: "/tmp/F21_PILOT_PLANIMETRIC_2D_LAYERS_ONLY.png",
+                fullPage: false,
+                timeout: 180000,
+                animations: "disabled",
+                caret: "hide"
+              });
+              const report = { result, toggleResults, allTenState, planimetricOnlyState, browser: await browser.version(), console_errors: errors };
               fs.writeFileSync("/tmp/F21_PILOT_VISUAL_VERIFICATION.json", JSON.stringify(report, null, 2) + "\n");
               console.log("VISUAL_ACCEPTANCE_RESULT", JSON.stringify(report, null, 2));
               const numeric = value => Number(String(value || "").replace(/\D/g, ""));
@@ -224,6 +245,9 @@ jobs:
                   allTenState.topography_controls !== 10 ||
                   allTenState.topography_checked !== 10 ||
                   allTenState.planimetric_2d_checked !== 6 ||
+                  planimetricOnlyState.building_checked !== 0 ||
+                  planimetricOnlyState.elevated_3d_checked !== 0 ||
+                  planimetricOnlyState.planimetric_2d_checked !== 6 ||
                   numeric(result.mesh_entities) !== 54411 ||
                   numeric(result.triangles) !== 1843328 ||
                   numeric(result.line_segments) !== 2820592 ||
@@ -257,6 +281,7 @@ jobs:
           path: |
             /tmp/F21_PILOT_VISUAL_VERIFICATION.png
             /tmp/F21_PILOT_ALL_TEN_TOPOGRAPHY_LAYERS.png
+            /tmp/F21_PILOT_PLANIMETRIC_2D_LAYERS_ONLY.png
             /tmp/F21_PILOT_VISUAL_VERIFICATION.json
             /tmp/f21-viewer-http.log
           if-no-files-found: warn
