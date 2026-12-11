@@ -1,0 +1,47 @@
+name: F21 ICGC COG HTTP range capability probe
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-icgc-cog-range-probe.yml"
+permissions:
+  contents: read
+jobs:
+  probe-range:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Test safe partial reads of official 24GB AMB DTM COG
+        run: |
+          set +e
+          mkdir -p /tmp/f21-cog-range
+          base="https://datacloud.icgc.cat/datacloud/model-elevacions-terreny/tif_unzip/model-elevacions-terreny-lidar-amb-25cm-2022-2022.tif"
+          proxy="https://proxy.icgc.cat/proxy/proxy_icgc.cgi?url=${base}"
+          echo "HEAD_PROXY"
+          curl -4 -I -L --connect-timeout 20 --max-time 45 -D /tmp/f21-cog-range/head.headers -o /dev/null \
+            -w "HEAD_HTTP=%{http_code} TYPE=%{content_type} SIZE=%{size_download} TOTAL=%{time_total}\\n" "${proxy}"
+          echo "HEAD_EXIT=$?"
+          cat /tmp/f21-cog-range/head.headers || true
+          echo "RANGE_PROXY"
+          curl -4 -L --range 0-65535 --max-filesize 1048576 --connect-timeout 20 --max-time 45 \
+            -D /tmp/f21-cog-range/range.headers -o /tmp/f21-cog-range/range.bin \
+            -w "RANGE_HTTP=%{http_code} TYPE=%{content_type} BYTES=%{size_download} TOTAL=%{time_total}\\n" "${proxy}"
+          echo "RANGE_EXIT=$?"
+          if [ -f /tmp/f21-cog-range/range.bin ]; then file /tmp/f21-cog-range/range.bin; wc -c /tmp/f21-cog-range/range.bin; fi
+          cat /tmp/f21-cog-range/range.headers || true
+          echo "SMALL_HTML_METADATA"
+          curl -4 -fL --connect-timeout 20 --max-time 45 --silent --show-error \
+            "https://proxy.icgc.cat/proxy/proxy_icgc.cgi?url=https://datacloud.icgc.cat/datacloud/model-elevacions-terreny/tif_unzip/model-elevacions-terreny-lidar-amb-25cm-2022-2022.html" \
+            -o /tmp/f21-cog-range/model-info.html
+          cat /tmp/f21-cog-range/model-info.html || true
+
+      - name: Preserve COG range probe evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-COG-RANGE-PROBE
+          path: /tmp/f21-cog-range/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
