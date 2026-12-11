@@ -1,0 +1,61 @@
+name: F21 ezdxf MESH extraction to Three.js
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-ezdxf-mesh-export.yml"
+      - "scripts/f21_ezdxf_mesh_export.py"
+      - "scripts/f21_threejs_mesh_buffer_validate.cjs"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  export:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Download original municipal sources
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-CartoBCN-source-recovery-20261211
+          run-id: 48733210965
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: sources
+      - name: Reuse validated topography buffers
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ThreeJS-geometry-combined-20261211
+          run-id: 48750031165
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: .
+      - name: Install pinned ezdxf parser
+        run: "python -m pip install --no-cache-dir ezdxf==1.4.3"
+      - name: Install pinned Three.js runtime
+        run: "npm install --no-audit --no-fund --no-save --save-exact three@0.182.0"
+      - name: Convert and normalize original DWG files
+        run: python scripts/f21_libredwg_convert_normalized.py
+      - name: Extract original MESH vertices and triangulate source faces
+        run: python scripts/f21_ezdxf_mesh_export.py
+      - name: Validate non-indexed BufferGeometry with Three.js 0.182.0
+        run: node --expose-gc scripts/f21_threejs_mesh_buffer_validate.cjs
+      - name: Upload combined 3D geometry and validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ThreeJS-geometry-final-20261211
+          path: |
+            data/F21_THREEJS_GEOMETRY/
+            reports/F21_THREEJS_GEOMETRY/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
