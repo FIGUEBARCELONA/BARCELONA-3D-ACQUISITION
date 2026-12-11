@@ -67,49 +67,89 @@ def line_profile_segments(tri_xyz: np.ndarray, axis: int, coordinate: float,
     ))
 
 
+def open_ground_seam_intervals(mask: np.ndarray, axis: int, coordinate: float,
+                                low: float, high: float, x0: float, y1: float,
+                                cell: float) -> list[tuple[float, float]]:
+    """Intervals along a partition seam where either adjacent 2 m cell is open ground."""
+    if axis == 0:
+        col = int(round((coordinate - x0) / cell))
+        if col <= 0 or col >= mask.shape[1]: return []
+        valid = mask[:, col-1] | mask[:, col]
+        centres = y1 - (np.arange(mask.shape[0]) + 0.5) * cell
+    else:
+        row = int(round((y1 - coordinate) / cell))
+        if row <= 0 or row >= mask.shape[0]: return []
+        valid = mask[row-1, :] | mask[row, :]
+        centres = x0 + (np.arange(mask.shape[1]) + 0.5) * cell
+    raw = []
+    for centre, is_open in zip(centres, valid):
+        if not is_open: continue
+        a = max(low, float(centre - cell * 0.5))
+        b = min(high, float(centre + cell * 0.5))
+        if b > a: raw.append((a, b))
+    raw.sort()
+    merged = []
+    for a, b in raw:
+        if merged and a <= merged[-1][1] + 1e-6:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
 def compare_seam_profiles(a: np.ndarray, b: np.ndarray, low: float, high: float,
+                          valid_intervals: list[tuple[float, float]] | None = None,
                           z_tolerance_m: float = 0.02) -> dict:
-    """Compare two independently built TIN height profiles along a shared partition edge."""
-    if high <= low:
-        return {"status": "NOT_APPLICABLE", "overlap_length_m": 0.0}
-    pieces = [np.asarray([low, high], dtype=np.float64)]
-    if len(a): pieces.append(a[:, :2].ravel())
-    if len(b): pieces.append(b[:, :2].ravel())
-    breaks = np.unique(np.concatenate(pieces))
-    breaks = breaks[(breaks >= low - 1e-7) & (breaks <= high + 1e-7)]
+    """Compare two TIN height profiles only where the official barrio mask says ground is open."""
+    intervals = valid_intervals if valid_intervals is not None else [(low, high)]
+    expected = float(sum(max(0.0, hi-lo) for lo, hi in intervals))
+    if expected <= 0:
+        return {"status":"NOT_APPLICABLE","overlap_length_m":float(high-low),
+                "open_ground_expected_length_m":0.0,"compared_length_m":0.0,
+                "left_only_length_m":0.0,"right_only_length_m":0.0,"uncovered_length_m":0.0,
+                "height_mismatch_over_tolerance_length_m":0.0,
+                "max_absolute_height_difference_m":None,"mean_absolute_height_difference_m":None,
+                "height_tolerance_m":z_tolerance_m,"compared_intervals":0}
     compared = left_only = right_only = uncovered = mismatch = 0.0
     max_delta = abs_delta_integral = 0.0
-    intervals = 0
-    for u0, u1 in zip(breaks[:-1], breaks[1:]):
-        if u1 - u0 <= 1e-7: continue
-        mid = (u0 + u1) * 0.5
-        ia = np.flatnonzero((a[:, 0] <= mid) & (a[:, 1] >= mid)) if len(a) else np.empty(0, dtype=int)
-        ib = np.flatnonzero((b[:, 0] <= mid) & (b[:, 1] >= mid)) if len(b) else np.empty(0, dtype=int)
-        length = float(u1 - u0)
-        if len(ia) and len(ib):
-            sa, sb = a[ia[0]], b[ib[0]]
-            za0 = sa[2] + ((u0-sa[0])/(sa[1]-sa[0]))*(sa[3]-sa[2])
-            za1 = sa[2] + ((u1-sa[0])/(sa[1]-sa[0]))*(sa[3]-sa[2])
-            zb0 = sb[2] + ((u0-sb[0])/(sb[1]-sb[0]))*(sb[3]-sb[2])
-            zb1 = sb[2] + ((u1-sb[0])/(sb[1]-sb[0]))*(sb[3]-sb[2])
-            d0, d1 = abs(float(za0-zb0)), abs(float(za1-zb1))
-            delta_max = max(d0, d1)
-            compared += length; intervals += 1
-            max_delta = max(max_delta, delta_max)
-            abs_delta_integral += length * (d0+d1) * 0.5
-            if delta_max > z_tolerance_m: mismatch += length
-        elif len(ia): left_only += length
-        elif len(ib): right_only += length
-        else: uncovered += length
-    mean_delta = abs_delta_integral / compared if compared else None
-    covered_length = compared + left_only + right_only
-    status = "PASS" if covered_length >= (high-low)*0.999 and uncovered <= 0.02 and max_delta <= z_tolerance_m else ("NOT_ASSESSED" if covered_length == 0 else "WARNING")
-    return {"status":status,"overlap_length_m":float(high-low),"compared_length_m":compared,
-            "left_only_length_m":left_only,"right_only_length_m":right_only,"uncovered_length_m":uncovered,
-            "height_mismatch_over_tolerance_length_m":mismatch,
+    interval_count = 0
+    for valid_low, valid_high in intervals:
+        pieces = [np.asarray([valid_low, valid_high], dtype=np.float64)]
+        if len(a): pieces.append(a[:, :2].ravel())
+        if len(b): pieces.append(b[:, :2].ravel())
+        breaks = np.unique(np.concatenate(pieces))
+        breaks = breaks[(breaks >= valid_low - 1e-7) & (breaks <= valid_high + 1e-7)]
+        for u0, u1 in zip(breaks[:-1], breaks[1:]):
+            if u1-u0 <= 1e-7: continue
+            mid=(u0+u1)*0.5
+            ia=np.flatnonzero((a[:,0]<=mid)&(a[:,1]>=mid)) if len(a) else np.empty(0,dtype=int)
+            ib=np.flatnonzero((b[:,0]<=mid)&(b[:,1]>=mid)) if len(b) else np.empty(0,dtype=int)
+            length=float(u1-u0)
+            if len(ia) and len(ib):
+                sa,sb=a[ia[0]],b[ib[0]]
+                za0=sa[2]+((u0-sa[0])/(sa[1]-sa[0]))*(sa[3]-sa[2])
+                za1=sa[2]+((u1-sa[0])/(sa[1]-sa[0]))*(sa[3]-sa[2])
+                zb0=sb[2]+((u0-sb[0])/(sb[1]-sb[0]))*(sb[3]-sb[2])
+                zb1=sb[2]+((u1-sb[0])/(sb[1]-sb[0]))*(sb[3]-sb[2])
+                d0,d1=abs(float(za0-zb0)),abs(float(za1-zb1))
+                delta_max=max(d0,d1)
+                compared+=length; interval_count+=1
+                max_delta=max(max_delta,delta_max)
+                abs_delta_integral+=length*(d0+d1)*0.5
+                if delta_max>z_tolerance_m: mismatch+=length
+            elif len(ia): left_only+=length
+            elif len(ib): right_only+=length
+            else: uncovered+=length
+    covered=compared+left_only+right_only
+    mean_delta=abs_delta_integral/compared if compared else None
+    status="PASS" if covered>=expected*0.999 and uncovered<=0.02 and max_delta<=z_tolerance_m else ("NOT_ASSESSED" if covered==0 else "WARNING")
+    return {"status":status,"overlap_length_m":float(high-low),
+            "open_ground_expected_length_m":expected,"open_ground_profile_coverage_pct":100*covered/expected,
+            "compared_length_m":compared,"left_only_length_m":left_only,"right_only_length_m":right_only,
+            "uncovered_length_m":uncovered,"height_mismatch_over_tolerance_length_m":mismatch,
             "max_absolute_height_difference_m":max_delta if compared else None,
             "mean_absolute_height_difference_m":mean_delta,"height_tolerance_m":z_tolerance_m,
-            "compared_intervals":intervals}
+            "compared_intervals":interval_count}
 
 
 
