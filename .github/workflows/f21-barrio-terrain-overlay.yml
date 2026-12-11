@@ -107,45 +107,72 @@ jobs:
                   all_touched=False
               ).astype(bool)
 
-          # Buildings: rasterize the union of upward-facing horizontal triangles
-          # from the original municipal 3D DWG meshes. Upward and downward XY
-          # areas are also measured independently as a mesh-closure cross-check.
+          # Buildings: each municipal mesh entity stores its own absolute
+          # origin in mesh_items.json. The shared positions buffer is local to
+          # each entity, not to the package origin. Apply the per-entity origin
+          # before rasterization; using the package origin would misplace them.
           building_masks={code:np.zeros(out_shape,dtype="uint8") for code in wanted}
           building_checks={}
           for package in geometry_report["building_meshes"]:
               code=str(package["barrio"]).zfill(2)
               if code not in wanted:
                   continue
-              pos_path=root/package["buffers"]["positions"]["path"]
-              nor_path=root/package["buffers"]["normals"]["path"]
-              pos=np.fromfile(pos_path,dtype="<f4").reshape(-1,3)
-              nor=np.fromfile(nor_path,dtype="<f4").reshape(-1,3)
-              tri=pos.reshape(-1,3,3).astype(np.float64)
-              ntri=nor.reshape(-1,3,3)
-              origin=np.asarray(package["origin_float64"][:2],dtype=np.float64)
-              tri[:,:,:2]+=origin
-              p0,p1,p2=tri[:,0,:2],tri[:,1,:2],tri[:,2,:2]
-              cross=(p1[:,0]-p0[:,0])*(p2[:,1]-p0[:,1])-(p1[:,1]-p0[:,1])*(p2[:,0]-p0[:,0])
-              xy_area=np.abs(cross)*0.5
-              mean_nz=ntri[:,:,2].mean(axis=1)
-              up=mean_nz>0.9
-              down=mean_nz<-0.9
-              building_checks[code]={
-                  "upward_horizontal_xy_area_m2":float(xy_area[up].sum()),
-                  "downward_horizontal_xy_area_m2":float(xy_area[down].sum()),
-                  "upward_triangle_count":int(up.sum()),
-                  "downward_triangle_count":int(down.sum()),
-                  "up_down_area_relative_difference":float(abs(xy_area[up].sum()-xy_area[down].sum())/max(xy_area[up].sum(),1.0))
-              }
+              pos_all=np.fromfile(root/package["buffers"]["positions"]["path"],dtype="<f4").reshape(-1,3)
+              nor_all=np.fromfile(root/package["buffers"]["normals"]["path"],dtype="<f4").reshape(-1,3)
+              items=json.loads((root/package["items_path"]).read_text())
+              up_area_total=0.0
+              down_area_total=0.0
+              up_count_total=0
+              down_count_total=0
+              min_world=np.array([np.inf,np.inf,np.inf],dtype=np.float64)
+              max_world=np.array([-np.inf,-np.inf,-np.inf],dtype=np.float64)
               shapes=[]
-              for i in np.flatnonzero(up & (xy_area>0.01)):
-                  a=tuple(map(float,p0[i])); b=tuple(map(float,p1[i])); c=tuple(map(float,p2[i]))
-                  shapes.append({"type":"Polygon","coordinates":[[a,b,c,a]]})
-                  if len(shapes)>=20000:
-                      rasterize_geometries(building_masks[code],shapes)
-                      shapes=[]
+              for item in items:
+                  first=int(item["start_vertex"])
+                  count=int(item["vertex_count"])
+                  if count==0:
+                      continue
+                  origin=np.asarray(item["origin_float64"],dtype=np.float64)
+                  local_pos=pos_all[first:first+count].astype(np.float64)+origin
+                  local_nor=nor_all[first:first+count]
+                  min_world=np.minimum(min_world,local_pos.min(axis=0))
+                  max_world=np.maximum(max_world,local_pos.max(axis=0))
+                  tri=local_pos.reshape(-1,3,3)
+                  ntri=local_nor.reshape(-1,3,3)
+                  p0,p1,p2=tri[:,0,:2],tri[:,1,:2],tri[:,2,:2]
+                  cross=(p1[:,0]-p0[:,0])*(p2[:,1]-p0[:,1])-(p1[:,1]-p0[:,1])*(p2[:,0]-p0[:,0])
+                  xy_area=np.abs(cross)*0.5
+                  mean_nz=ntri[:,:,2].mean(axis=1)
+                  up=mean_nz>0.9
+                  down=mean_nz<-0.9
+                  up_area_total+=float(xy_area[up].sum())
+                  down_area_total+=float(xy_area[down].sum())
+                  up_count_total+=int(up.sum())
+                  down_count_total+=int(down.sum())
+                  for i in np.flatnonzero(up & (xy_area>0.01)):
+                      a=tuple(map(float,p0[i])); b=tuple(map(float,p1[i])); cc=tuple(map(float,p2[i]))
+                      shapes.append({"type":"Polygon","coordinates":[[a,b,cc,a]]})
+                      if len(shapes)>=20000:
+                          rasterize_geometries(building_masks[code],shapes)
+                          shapes=[]
               if shapes:
                   rasterize_geometries(building_masks[code],shapes)
+              package_bounds=package["geospatial_bounds"]
+              building_checks[code]={
+                  "upward_horizontal_xy_area_m2":up_area_total,
+                  "downward_horizontal_xy_area_m2":down_area_total,
+                  "upward_triangle_count":up_count_total,
+                  "downward_triangle_count":down_count_total,
+                  "up_down_area_relative_difference":abs(up_area_total-down_area_total)/max(up_area_total,1.0),
+                  "reconstructed_world_bounds":{
+                      "min":min_world.tolist(),
+                      "max":max_world.tolist()
+                  },
+                  "reported_world_bounds":{
+                      "min":package_bounds["min"],
+                      "max":package_bounds["max"]
+                  }
+              }
 
           # Terrain: rasterize the actual source-backed TIN triangles from all
           # twelve LAZ-derived partitions, restored from the local Three.js
