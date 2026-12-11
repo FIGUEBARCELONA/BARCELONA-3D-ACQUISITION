@@ -99,15 +99,17 @@ def open_ground_seam_intervals(mask: np.ndarray, axis: int, coordinate: float,
 
 def compare_seam_profiles(a: np.ndarray, b: np.ndarray, low: float, high: float,
                           valid_intervals: list[tuple[float, float]] | None = None,
-                          z_tolerance_m: float = 0.02) -> dict:
-    """Compare two TIN height profiles only where the official barrio mask says ground is open."""
+                          z_tolerance_m: float = 0.02,
+                          global_topology: bool = False) -> dict:
+    """Compare profiles at shared tile edges, separating height continuity from source coverage."""
     intervals = valid_intervals if valid_intervals is not None else [(low, high)]
     expected = float(sum(max(0.0, hi-lo) for lo, hi in intervals))
     if expected <= 0:
-        return {"status":"NOT_APPLICABLE","overlap_length_m":float(high-low),
-                "open_ground_expected_length_m":0.0,"compared_length_m":0.0,
-                "left_only_length_m":0.0,"right_only_length_m":0.0,"uncovered_length_m":0.0,
-                "height_mismatch_over_tolerance_length_m":0.0,
+        return {"status":"NOT_APPLICABLE","height_continuity_status":"NOT_APPLICABLE",
+                "coverage_status":"NOT_APPLICABLE","overlap_length_m":float(high-low),
+                "open_ground_expected_length_m":0.0,"open_ground_profile_coverage_pct":None,
+                "compared_length_m":0.0,"left_only_length_m":0.0,"right_only_length_m":0.0,
+                "uncovered_length_m":0.0,"height_mismatch_over_tolerance_length_m":0.0,
                 "max_absolute_height_difference_m":None,"mean_absolute_height_difference_m":None,
                 "height_tolerance_m":z_tolerance_m,"compared_intervals":0}
     compared = left_only = right_only = uncovered = mismatch = 0.0
@@ -141,15 +143,27 @@ def compare_seam_profiles(a: np.ndarray, b: np.ndarray, low: float, high: float,
             elif len(ib): right_only+=length
             else: uncovered+=length
     covered=compared+left_only+right_only
+    coverage_pct=100*covered/expected
     mean_delta=abs_delta_integral/compared if compared else None
-    status="PASS" if covered>=expected*0.999 and uncovered<=0.02 and max_delta<=z_tolerance_m else ("NOT_ASSESSED" if covered==0 else "WARNING")
-    return {"status":status,"overlap_length_m":float(high-low),
-            "open_ground_expected_length_m":expected,"open_ground_profile_coverage_pct":100*covered/expected,
+    if compared:
+        height_status="PASS" if max_delta<=z_tolerance_m else "WARNING"
+    else:
+        height_status="PASS_GLOBAL_TOPOLOGY" if global_topology else "NOT_ASSESSED"
+    coverage_status="PASS" if covered>=expected*0.999 and uncovered<=0.02 else "INCOMPLETE"
+    status="PASS" if height_status.startswith("PASS") and coverage_status=="PASS" else (
+        "WARNING_COVERAGE" if height_status.startswith("PASS") else (
+            "NOT_ASSESSED" if height_status=="NOT_ASSESSED" else "WARNING_HEIGHT_MISMATCH"
+        )
+    )
+    return {"status":status,"height_continuity_status":height_status,"coverage_status":coverage_status,
+            "overlap_length_m":float(high-low),"open_ground_expected_length_m":expected,
+            "open_ground_profile_coverage_pct":coverage_pct,
             "compared_length_m":compared,"left_only_length_m":left_only,"right_only_length_m":right_only,
             "uncovered_length_m":uncovered,"height_mismatch_over_tolerance_length_m":mismatch,
             "max_absolute_height_difference_m":max_delta if compared else None,
             "mean_absolute_height_difference_m":mean_delta,"height_tolerance_m":z_tolerance_m,
             "compared_intervals":interval_count}
+
 
 
 
@@ -268,12 +282,12 @@ for tag,v in variants.items():
                 lo=max(ba["ymin"],bb["ymin"]); hi=min(ba["ymax"],bb["ymax"])
                 if hi>lo:
                     intervals=open_ground_seam_intervals(open_ground_union,0,ba["xmax"],lo,hi,x0,y1,cell)
-                    seam_comparisons.append({"orientation":"vertical","coordinate_epsg25831":ba["xmax"],"tile_a":ida,"tile_b":idb,"profile":compare_seam_profiles(seam_profiles[ida]["right"],seam_profiles[idb]["left"],lo,hi,valid_intervals=intervals)})
+                    seam_comparisons.append({"orientation":"vertical","coordinate_epsg25831":ba["xmax"],"tile_a":ida,"tile_b":idb,"profile":compare_seam_profiles(seam_profiles[ida]["right"],seam_profiles[idb]["left"],lo,hi,valid_intervals=intervals,global_topology=(m["terrain"].get("triangulation_mode")=="global"))})
             if abs(ba["ymax"]-bb["ymin"])<=0.001:
                 lo=max(ba["xmin"],bb["xmin"]); hi=min(ba["xmax"],bb["xmax"])
                 if hi>lo:
                     intervals=open_ground_seam_intervals(open_ground_union,1,ba["ymax"],lo,hi,x0,y1,cell)
-                    seam_comparisons.append({"orientation":"horizontal","coordinate_epsg25831":ba["ymax"],"tile_a":ida,"tile_b":idb,"profile":compare_seam_profiles(seam_profiles[ida]["top"],seam_profiles[idb]["bottom"],lo,hi,valid_intervals=intervals)})
+                    seam_comparisons.append({"orientation":"horizontal","coordinate_epsg25831":ba["ymax"],"tile_a":ida,"tile_b":idb,"profile":compare_seam_profiles(seam_profiles[ida]["top"],seam_profiles[idb]["bottom"],lo,hi,valid_intervals=intervals,global_topology=(m["terrain"].get("triangulation_mode")=="global"))})
     per={}; seam={}
     xx=x0+(np.arange(w)+.5)*cell; yy=y1-(np.arange(h)+.5)*cell
     for code,b in bm.items():
@@ -301,7 +315,7 @@ source5=[(z["tile"],z["sha256"],z["decoded_point_count"]) for z in m5["source_co
 source8=[(z["tile"],z["sha256"],z["decoded_point_count"]) for z in m8["source_coverage"]["tiles"]]
 if source5 != source8 or len(source5) != 12:
     raise SystemExit("The 5 m and 8 m builds do not have identical twelve-cell LAZ source identities.")
-report={"status":"COMPLETE","method":"Both TINs rebuilt from the same twelve verified ICGC LAZ originals, same 2 m grid, class 2+8 returns, EPSG:25831, 1 km partitions and 10 m halo. Per-barrio coverage is rasterized on a common 2 m grid; not a claim of exact vector intersection.","analysis_grid":{"crs":"EPSG:25831","cell_size_m":cell,"width":w,"height":h,"origin_upper_left":[x0,y1]},"official_barrio_source":{"source_file":"custody/dm30/barris_geometria.original.json","source_crs":"EPSG:25831","source_file_sha256":hashlib.sha256(a.barris.read_bytes()).hexdigest(),"codes":sorted(wanted)},"input_identity":{"geometry_sha256":hashlib.sha256(a.geometry.read_bytes()).hexdigest(),"coverage_manifest_sha256":hashlib.sha256(a.coverage.read_bytes()).hexdigest(),"laz_tiles":[{"tile":z["tile"],"sha256":z["sha256"],"decoded_point_count":z["decoded_point_count"]} for z in m8["source_coverage"]["tiles"]]},"building_geometry_checks":building_checks,"variants":variants}
+report={"status":"COMPLETE","method":"Both TINs rebuilt from the same twelve verified ICGC LAZ originals, same 2 m grid, class 2+8 returns and EPSG:25831. One global Delaunay topology is built per variant; accepted triangles are assigned to 1 km runtime tiles by centroid. Per-barrio coverage is rasterized on a common 2 m grid; not a claim of exact vector intersection.","analysis_grid":{"crs":"EPSG:25831","cell_size_m":cell,"width":w,"height":h,"origin_upper_left":[x0,y1]},"official_barrio_source":{"source_file":"custody/dm30/barris_geometria.original.json","source_crs":"EPSG:25831","source_file_sha256":hashlib.sha256(a.barris.read_bytes()).hexdigest(),"codes":sorted(wanted)},"input_identity":{"geometry_sha256":hashlib.sha256(a.geometry.read_bytes()).hexdigest(),"coverage_manifest_sha256":hashlib.sha256(a.coverage.read_bytes()).hexdigest(),"laz_tiles":[{"tile":z["tile"],"sha256":z["sha256"],"decoded_point_count":z["decoded_point_count"]} for z in m8["source_coverage"]["tiles"]]},"building_geometry_checks":building_checks,"variants":variants}
 for key in ("mesh_vertices","triangles","supported_triangle_area_m2","build_seconds"):
     report.setdefault("comparison",{})[key]={"5m":m5[key],"8m":m8[key],"delta_8m_minus_5m":m8[key]-m5[key]}
 for key in ("peak_process_rss_kib","mesh_binary_bytes","mesh_vertex_bytes","mesh_index_bytes"):
@@ -315,9 +329,14 @@ for tag,v in variants.items():
     report["variants"][tag]["partition_seam_summary"]={
         "seam_count":len(checks),
         "pass_count":sum(x["profile"]["status"]=="PASS" for x in checks),
-        "warning_count":sum(x["profile"]["status"]=="WARNING" for x in checks),
+        "warning_count":sum(x["profile"]["status"].startswith("WARNING") for x in checks),
+        "coverage_warning_count":sum(x["profile"]["status"]=="WARNING_COVERAGE" for x in checks),
+        "height_mismatch_count":sum(x["profile"]["status"]=="WARNING_HEIGHT_MISMATCH" for x in checks),
         "not_assessed_count":sum(x["profile"]["status"]=="NOT_ASSESSED" for x in checks),
         "not_applicable_count":sum(x["profile"]["status"]=="NOT_APPLICABLE" for x in checks),
+        "height_continuity_pass_count":sum(x["profile"]["height_continuity_status"] in ("PASS","PASS_GLOBAL_TOPOLOGY") for x in checks),
+        "open_ground_coverage_complete_count":sum(x["profile"]["coverage_status"]=="PASS" for x in checks),
+        "open_ground_coverage_incomplete_count":sum(x["profile"]["coverage_status"]=="INCOMPLETE" for x in checks),
         "open_ground_expected_length_m":sum(x["profile"]["open_ground_expected_length_m"] for x in checks),
         "open_ground_profile_coverage_pct":100*sum(x["profile"]["compared_length_m"]+x["profile"]["left_only_length_m"]+x["profile"]["right_only_length_m"] for x in checks)/max(sum(x["profile"]["open_ground_expected_length_m"] for x in checks),1e-9),
         "max_absolute_height_difference_m":max((x["profile"]["max_absolute_height_difference_m"] or 0) for x in checks) if checks else None,
@@ -358,7 +377,7 @@ md=[
 f"- Cel·les LiDAR originals: **{len(source5)}/12**, amb SHA-256 i recompte de punts coincidents entre les dues reconstruccions.",
 f"- Punts descodificats: **{nfmt(m5['source_coverage']['total_decoded_points'],0)}**.",
 f"- CRS: **EPSG:25831**; classes LiDAR utilitzades: **2 (Ground) i 8 (Model key points)**.",
-f"- Quadrícula de selecció: **2 m**; particions: **1.000 m**; halo: **10 m**.",
+f"- Quadrícula de selecció: **2 m**; triangulació Delaunay global; particions de sortida: **1.000 m** assignades pel centroide; sense Delaunay independent per partició.",
 f"- Única variable de reconstrucció: aresta màxima del triangle (**5 m** o **8 m**).",
 f"- Límits oficials: `custody/dm30/barris_geometria.original.json`, SHA-256 `{report['official_barrio_source']['source_file_sha256']}`.",
 "",
@@ -436,20 +455,20 @@ for key,label in [
     md.append(f"| {label} | {nfmt(x)} | {nfmt(y)} | {nfmt(y-x)} |")
 md += [
 "",
-"Els triangles del halo que no pertanyen al nucli de la partició es comptabilitzen separadament i no es confonen amb triangles descartats per qualitat.",
+"La triangulació es calcula una sola vegada per variant sobre els punts originals de tota l’escena. Cada triangle acceptat s’assigna a una única partició de sortida d’1 km pel seu centroide; els límits no es reconstrueixen amb triangulacions independents.",
 "",
 "## Continuïtat entre particions d'1 km",
 "",
 "Es comparen els perfils d'altura dels triangles que intersecten cada límit compartit. Els trams coberts per una sola partició són propietat geomètrica normal quan un triangle travessa el límit; només es consideren buits els trams sense cobertura de cap de les dues malles. Tolerància vertical de comparació: **2 cm**.",
 "",
-"| Resolució | Límit | Estat | Tram comparat (m) | Tram sense cobertura (m) | Diferència Z màxima (m) |",
+"| Resolució | Límit | Continuïtat Z | Cobertura TIN | Tram comparat (m) | Tram sense TIN (m) | Diferència Z màxima (m) |",
 "|---|---|---|---:|---:|---:|",
 ]
 for tag in ("5m","8m"):
     for seam_item in variants[tag]["partition_seam_continuity"]:
         q=seam_item["profile"]
         label=f"{seam_item['orientation']} {seam_item['coordinate_epsg25831']:.0f} · {seam_item['tile_a']} / {seam_item['tile_b']}"
-        md.append(f"| {tag} | {label} | {q['status']} | {nfmt(q['compared_length_m'])} | {nfmt(q['uncovered_length_m'])} | {nfmt(q['max_absolute_height_difference_m'])} |")
+        md.append(f"| {tag} | {label} | {q['height_continuity_status']} | {q['coverage_status']} ({nfmt(q['open_ground_profile_coverage_pct'])}%) | {nfmt(q['compared_length_m'])} | {nfmt(q['uncovered_length_m'])} | {nfmt(q['max_absolute_height_difference_m'])} |")
 md += [
 "",
 "## Limitacions i interpretació",
@@ -457,7 +476,7 @@ md += [
 "- Les àrees per barri són estimacions rasteritzades a 2 m sobre el mateix grid; no són interseccions vectorials exactes.",
 "- Les petjades d'edifici s'obtenen projectant en XY totes les cares no degenerades dels quatre paquets 3D municipals. El solapament TIN-edifici és planimètric.",
 "- Els buits són cel·les de terreny obert dins del polígon oficial sense cobertura de triangles acceptats; es lliuren també el nombre de components i la seva àrea màxima.",
-"- La continuïtat entre particions es comprova sobre els perfils de secció als límits de partició; els trams sense cobertura i les diferències verticals es reporten explícitament.",
+"- La continuïtat vertical i la cobertura de terreny als límits són criteris separats. Amb Delaunay global, els triangles no es tornen a calcular per partició; els trams sense TIN indiquen cobertura de font/filtre insuficient, no un desajust vertical entre dues triangulacions.",
 "- La comparació no tria automàticament 5 m o 8 m. La resolució definitiva depèn de cobertura, buits, solapaments, continuïtat i cost de memòria.",
 "- Aquesta validació no modifica `main`, no publica cap versió i no declara tancada la validació global.",
 "",
