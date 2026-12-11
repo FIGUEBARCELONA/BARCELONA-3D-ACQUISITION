@@ -249,9 +249,30 @@ for tag,v in variants.items():
 
 # Source checksums prove both runs used the same original twelve LAZ tiles.
 m5=variants["5m"]; m8=variants["8m"]
+source5=[(z["tile"],z["sha256"],z["decoded_point_count"]) for z in m5["source_coverage"]["tiles"]]
+source8=[(z["tile"],z["sha256"],z["decoded_point_count"]) for z in m8["source_coverage"]["tiles"]]
+if source5 != source8 or len(source5) != 12:
+    raise SystemExit("The 5 m and 8 m builds do not have identical twelve-cell LAZ source identities.")
 report={"status":"COMPLETE","method":"Both TINs rebuilt from the same twelve verified ICGC LAZ originals, same 2 m grid, class 2+8 returns, EPSG:25831, 1 km partitions and 10 m halo. Per-barrio coverage is rasterized on a common 2 m grid; not a claim of exact vector intersection.","analysis_grid":{"crs":"EPSG:25831","cell_size_m":cell,"width":w,"height":h,"origin_upper_left":[x0,y1]},"official_barrio_source":{"source_file":"custody/dm30/barris_geometria.original.json","source_crs":"EPSG:25831","source_file_sha256":hashlib.sha256(a.barris.read_bytes()).hexdigest(),"codes":sorted(wanted)},"input_identity":{"geometry_sha256":hashlib.sha256(a.geometry.read_bytes()).hexdigest(),"coverage_manifest_sha256":hashlib.sha256(a.coverage.read_bytes()).hexdigest(),"laz_tiles":[{"tile":z["tile"],"sha256":z["sha256"],"decoded_point_count":z["decoded_point_count"]} for z in m8["source_coverage"]["tiles"]]},"building_geometry_checks":building_checks,"variants":variants}
 for key in ("mesh_vertices","triangles","supported_triangle_area_m2","build_seconds"):
     report.setdefault("comparison",{})[key]={"5m":m5[key],"8m":m8[key],"delta_8m_minus_5m":m8[key]-m5[key]}
+for key in ("peak_process_rss_kib","mesh_binary_bytes","mesh_vertex_bytes","mesh_index_bytes"):
+    x=m5["memory_and_size"][key]; y=m8["memory_and_size"][key]
+    report["comparison"][key]={"5m":x,"8m":y,"delta_8m_minus_5m":y-x}
+for key in ("candidate_triangles_in_core","discarded_max_edge","discarded_max_edge_area_m2","max_discarded_edge_length_m","discarded_area","discarded_area_m2","accepted_triangles"):
+    x=m5["triangulation_rejections"][key]; y=m8["triangulation_rejections"][key]
+    report["comparison"]["triangulation_"+key]={"5m":x,"8m":y,"delta_8m_minus_5m":y-x}
+for tag,v in variants.items():
+    checks=v["partition_seam_continuity"]
+    report["variants"][tag]["partition_seam_summary"]={
+        "seam_count":len(checks),
+        "pass_count":sum(x["profile"]["status"]=="PASS" for x in checks),
+        "warning_count":sum(x["profile"]["status"]=="WARNING" for x in checks),
+        "not_assessed_count":sum(x["profile"]["status"]=="NOT_ASSESSED" for x in checks),
+        "max_absolute_height_difference_m":max((x["profile"]["max_absolute_height_difference_m"] or 0) for x in checks) if checks else None,
+        "total_height_mismatch_over_tolerance_length_m":sum(x["profile"]["height_mismatch_over_tolerance_length_m"] for x in checks),
+        "total_unmatched_or_uncovered_seam_length_m":sum(x["profile"]["left_only_length_m"]+x["profile"]["right_only_length_m"]+x["profile"]["uncovered_length_m"] for x in checks),
+    }
 report["comparison"]["per_barrio"]={}
 for code in sorted(wanted):
     report["comparison"]["per_barrio"][code]={}
