@@ -375,6 +375,8 @@ def main():
         sha256_file(REPORT_DIR / "F21_EZDXF_MESH_EXPORT.json") + "  F21_EZDXF_MESH_EXPORT.json\n",
         encoding="utf-8",
     )
+    print("BUILDING_RESULTS:")
+    print(json.dumps([{k: v for k, v in x.items() if k not in ("layer_entity_counts",)} for x in output_summary], ensure_ascii=False, indent=2))
     print(json.dumps(report["summary"], ensure_ascii=False, indent=2))
     print("STATUS:", report["status"])
     if report["status"] != "COMPLETE":
