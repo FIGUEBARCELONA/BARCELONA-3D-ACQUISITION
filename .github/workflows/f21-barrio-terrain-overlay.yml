@@ -18,7 +18,7 @@ jobs:
         with:
           name: F21-ThreeJS-FULL-SCENE-RUNTIME-20261211
           run-id: 48835970483
-          github-token: \${{ secrets.GITHUB_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           path: /tmp/f21-runtime
 
       - name: Retrieve official-derived Barcelona neighborhood boundaries
