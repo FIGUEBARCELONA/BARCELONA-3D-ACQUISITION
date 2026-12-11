@@ -1,0 +1,32 @@
+name: F21 ICGC recovery on hosted macOS network
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-icgc-macos-recovery.yml"
+      - "scripts/f21_icgc_macos_recovery.py"
+permissions:
+  contents: read
+jobs:
+  recover:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Probe ICGC data-cloud and download reachable original sources
+        run: python scripts/f21_icgc_macos_recovery.py
+      - name: Upload original ICGC files and custody report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-macos-recovery-20261211
+          path: |
+            data/F21_ICGC_MACOS/
+            reports/F21_ICGC_MACOS/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
