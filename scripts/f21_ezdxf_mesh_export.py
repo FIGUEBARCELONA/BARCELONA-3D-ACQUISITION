@@ -104,7 +104,7 @@ def main():
 
         doc = None
         try:
-            doc = ezdxf.readfile(dxf_path, legacy_mode=False)
+            doc = ezdxf.readfile(dxf_path)
             msp = doc.modelspace()
             entities = list(msp.query("MESH"))
             entry["ezdxf_version"] = ezdxf.__version__
