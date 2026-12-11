@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#111820" />
-    <meta name="description" content="Barcelona 3D — F21 structural geometry pilot, Three.js 0.182.0." />
+    <meta name="description" content="Barcelona 3D — F21 municipal geometry, LiDAR terrain and ICGC orthophoto pilot, Three.js 0.182.0." />
     <title>Barcelona 3D — F21 Pilot</title>
   </head>
   <body>
@@ -79,6 +79,9 @@
               <li>Quatre paquets de geometria, amb transformacions WCS.</li>
               <li>Deu capes DGN: quatre amb cotes 3D i sis planimètriques 2D a Z original.</li>
               <li>Coordenades mètriques EPSG:25831.</li>
+              <li>TIN de terreny derivat de 679.944 retorns LiDAR de classe 2.</li>
+              <li>Ortofotografia ICGC original a 10 cm/píxel, visualitzada amb una textura optimitzada a 20 cm/píxel.</li>
+              <li>Mostra del 5% del núvol LiDAR original: 1.112.431 punts.</li>
             </ul>
           </section>
 
@@ -86,7 +89,7 @@
             <span class="limitation-mark">!</span>
             <div>
               <strong>Pilot estructural, no clon final</strong>
-              <p>Encara no incorpora la superfície LiDAR, les ortofotos COG ni les textures fotogramètriques. Les sis capes planimètriques 2D mantenen Z=0 i estan desactivades per defecte; no s’han drapejat sobre terreny. No es presenten superfícies sintètiques com si fossin dades reals.</p>
+              <p>El terreny visible és un TIN construït exclusivament amb retorns LiDAR de classe 2; no s'omplen buits ni es força cap superfície sota zones sense dades. La textura del visor és una còpia de visualització reduïda a 20 cm/píxel de l'ortofoto ICGC original de 10 cm/píxel, conservada íntegra al paquet d'adquisició. Les sis capes planimètriques 2D mantenen Z=0 i estan desactivades per defecte: no es drapejen fins que existeixi una superfície vàlida a tota la seva extensió. No es presenten superfícies sintètiques com si fossin dades reals.</p>
             </div>
           </div>
         </aside>
