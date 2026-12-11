@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import collections
 import hashlib
 import json
 import os
@@ -36,6 +37,67 @@ def safe_extract(zf: zipfile.ZipFile, dest: pathlib.Path):
         if dest.resolve() not in target.parents and target != dest.resolve():
             raise RuntimeError(f"Unsafe archive path: {info.filename}")
     zf.extractall(dest)
+
+def normalize_dxf(src: pathlib.Path, dest: pathlib.Path):
+    endings = {"crcrlf": 0, "crlf": 0, "lf": 0}
+    total_in = 0
+    total_out = 0
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with src.open("rb") as fin, dest.open("wb") as fout:
+        for line in fin:
+            total_in += len(line)
+            if line.endswith(b"\r\r\n"):
+                endings["crcrlf"] += 1
+            elif line.endswith(b"\r\n"):
+                endings["crlf"] += 1
+            elif line.endswith(b"\n"):
+                endings["lf"] += 1
+            clean = line.rstrip(b"\r\n") + b"\n"
+            fout.write(clean)
+            total_out += len(clean)
+    return {"input_bytes": total_in, "output_bytes": total_out, "line_endings": endings}
+
+def scan_dxf_entities(path: pathlib.Path):
+    sections = []
+    counts = collections.Counter()
+    current_section = None
+    first_entities = []
+    with path.open("rb") as f:
+        while True:
+            code_line = f.readline()
+            if not code_line:
+                break
+            value_line = f.readline()
+            if not value_line:
+                break
+            code = code_line.strip()
+            value = value_line.strip()
+            if code == b"0" and value == b"SECTION":
+                next_code = f.readline()
+                next_value = f.readline()
+                if not next_code or not next_value:
+                    break
+                if next_code.strip() == b"2":
+                    current_section = next_value.strip().decode("ascii", "replace")
+                    sections.append(current_section)
+                continue
+            if code == b"0" and value == b"ENDSEC":
+                current_section = None
+                continue
+            if code == b"0" and value == b"EOF":
+                break
+            if current_section == "ENTITIES" and code == b"0":
+                name = value.decode("ascii", "replace")
+                counts[name] += 1
+                if len(first_entities) < 30:
+                    first_entities.append(name)
+    return {
+        "sections": sections,
+        "entity_count": sum(counts.values()),
+        "mesh_entity_count": counts.get("MESH", 0),
+        "entity_type_counts": dict(sorted(counts.items())),
+        "first_entity_types": first_entities,
+    }
 
 def main():
     if not SOURCE_MANIFEST.exists():
@@ -86,8 +148,9 @@ def main():
             results.append({"barrio": barrio, "status": "SOURCE_FILE_CARDINALITY_ERROR", "files": [str(p) for p in candidates]})
             continue
         source = candidates[0].resolve()
-        dxf = (WORK / f"Barri_{barrio}_MTM_DWG.dxf").resolve()
-        cmd = [str(exe), "-O", "DXF", "-o", str(dxf), str(source)]
+        raw_dxf = (WORK / f"Barri_{barrio}_MTM_DWG.raw.dxf").resolve()
+        normalized_dxf = (WORK / f"Barri_{barrio}_MTM_DWG.normalized.dxf").resolve()
+        cmd = [str(exe), "-O", "DXF", "-o", str(raw_dxf), str(source)]
         proc = subprocess.run(cmd, cwd=exe.parent, env=env, capture_output=True, text=True, timeout=900)
         result = {
             "barrio": barrio,
@@ -95,21 +158,27 @@ def main():
             "source_bytes": source.stat().st_size,
             "source_sha256": sha256_file(source),
             "dwg_signature": source.open("rb").read(6).decode("ascii", "replace"),
-            "command": ["dwgread", "-O", "DXF", "-o", str(dxf), str(source)],
+            "command": ["dwgread", "-O", "DXF", "-o", str(raw_dxf), str(source)],
             "returncode": proc.returncode,
             "stdout_tail": proc.stdout[-6000:],
             "stderr_tail": proc.stderr[-12000:],
-            "dxf_path": str(dxf),
-            "dxf_exists": dxf.exists(),
+            "raw_dxf_path": str(raw_dxf),
+            "raw_dxf_exists": raw_dxf.exists(),
             "status": "CONVERSION_FAILED",
         }
-        if dxf.exists():
-            result["dxf_bytes"] = dxf.stat().st_size
-            result["dxf_sha256"] = sha256_file(dxf)
-            with dxf.open("rb") as f:
-                result["dxf_header"] = f.read(64).decode("ascii", "replace")
-            if proc.returncode == 0 and dxf.stat().st_size > 1024:
-                result["status"] = "DXF_CONVERTED"
+        if raw_dxf.exists():
+            result["raw_dxf_bytes"] = raw_dxf.stat().st_size
+            result["raw_dxf_sha256"] = sha256_file(raw_dxf)
+            with raw_dxf.open("rb") as f:
+                result["raw_dxf_header"] = f.read(96).decode("ascii", "replace")
+            result["normalization"] = normalize_dxf(raw_dxf, normalized_dxf)
+            result["normalized_dxf_path"] = str(normalized_dxf)
+            result["normalized_dxf_sha256"] = sha256_file(normalized_dxf)
+            result["dxf_scan"] = scan_dxf_entities(normalized_dxf)
+            if proc.returncode == 0 and result["dxf_scan"]["entity_count"] > 0:
+                result["status"] = "DXF_NORMALIZED_WITH_ENTITIES"
+            elif proc.returncode == 0:
+                result["status"] = "DXF_NORMALIZED_NO_ENTITIES"
         results.append(result)
 
     manifest = {
@@ -130,15 +199,19 @@ def main():
         "building_sources": results,
         "summary": {
             "building_dwgs_expected": 4,
-            "building_dwgs_converted_to_dxf": sum(1 for r in results if r.get("status") == "DXF_CONVERTED"),
-            "conversion_failures": sum(1 for r in results if r.get("status") != "DXF_CONVERTED"),
+            "building_dwgs_with_dxf_entities": sum(1 for r in results if r.get("status") == "DXF_NORMALIZED_WITH_ENTITIES"),
+            "building_dwgs_with_mesh_entities": sum(1 for r in results if r.get("dxf_scan", {}).get("mesh_entity_count", 0) > 0),
+            "total_dxf_entities": sum(r.get("dxf_scan", {}).get("entity_count", 0) for r in results),
+            "total_dxf_mesh_entities": sum(r.get("dxf_scan", {}).get("mesh_entity_count", 0) for r in results),
+            "conversion_failures": sum(1 for r in results if r.get("status") not in ("DXF_NORMALIZED_WITH_ENTITIES", "DXF_NORMALIZED_NO_ENTITIES")),
             "runtime_import": "NOT_PERFORMED",
         },
-        "status": "COMPLETE" if len(results) == 4 and all(r.get("status") == "DXF_CONVERTED" for r in results) else "PARTIAL",
+        "status": "COMPLETE" if len(results) == 4 and all(r.get("status") == "DXF_NORMALIZED_WITH_ENTITIES" for r in results) else "PARTIAL",
         "limitations": [
             "The original DWG files are never modified.",
-            "DXF files are temporary intermediate derivatives; source DWG files remain authoritative.",
-            "Successful DWG-to-DXF conversion does not by itself prove that MESH geometry survived; the next Three.js validation step checks this.",
+            "Raw LibreDWG DXF output is preserved separately from the normalized derived DXF.",
+            "Line endings are normalized only in the derived DXF because the Windows build emits CRCRLF.",
+            "DXF entity counts and MESH counts are measured before attempting Three.js geometry construction.",
             "LibreDWG is invoked as a separate executable; it is not linked into the Three.js runtime.",
         ],
     }
