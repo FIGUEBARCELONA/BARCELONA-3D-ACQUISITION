@@ -1,0 +1,76 @@
+name: F21 full-scene orthophoto runtime preview export
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-icgc-ortho-runtime-preview-export.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  export-runtime-preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download verified full-scene ICGC orthophoto artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ORTHOPHOTO-FULL-SCENE-ICGC-WMS-25CM
+          run-id: 48810246565
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: source/ortho
+
+      - name: Verify and isolate the compact runtime texture
+        run: |
+          set -euo pipefail
+          mkdir -p output/F21_ORTHOPHOTO_RUNTIME_PREVIEW
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, json, shutil
+          root=Path("source/ortho")
+          manifest_path=root/"F21_ORTHOPHOTO_FULL_SCENE_MANIFEST.json"
+          manifest=json.loads(manifest_path.read_text())
+          if manifest.get("status")!="COMPLETE" or manifest.get("crs")!="EPSG:25831":
+              raise SystemExit("Full-scene orthophoto manifest is not COMPLETE/EPSG:25831.")
+          preview_name="orthophoto_full_scene_50cm_runtime.jpg"
+          preview=root/preview_name
+          if not preview.is_file():
+              raise SystemExit("The full-scene 50cm runtime preview is missing.")
+          expected=manifest.get("files",{}).get(preview_name,{}).get("sha256")
+          digest=hashlib.sha256(preview.read_bytes()).hexdigest()
+          if not expected or digest!=expected:
+              raise SystemExit("Runtime preview SHA-256 does not match the source manifest.")
+          dims=manifest.get("runtime_preview_dimensions_pixels",{})
+          if dims.get("width",0)>8192 or dims.get("height",0)>8192:
+              raise SystemExit(f"Runtime texture exceeds conservative 8192px GPU dimension: {dims}")
+          out=Path("output/F21_ORTHOPHOTO_RUNTIME_PREVIEW")
+          shutil.copy2(preview,out/preview_name)
+          shutil.copy2(manifest_path,out/"F21_ORTHOPHOTO_FULL_SCENE_MANIFEST.json")
+          print(json.dumps({
+            "status":"VERIFIED","crs":manifest["crs"],
+            "dimensions":dims,"pixel_size_m":manifest["runtime_preview_pixel_size_m"],
+            "sha256":digest,"bytes":preview.stat().st_size
+          },ensure_ascii=False))
+          PY
+
+      - name: Upload compact full-scene runtime preview
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ORTHOPHOTO-FULL-SCENE-RUNTIME-PREVIEW-50CM
+          path: output/F21_ORTHOPHOTO_RUNTIME_PREVIEW/
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
+
+      - name: Upload runtime preview verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ORTHOPHOTO-RUNTIME-PREVIEW-VERIFICATION
+          path: output/F21_ORTHOPHOTO_RUNTIME_PREVIEW/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
