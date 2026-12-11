@@ -1,0 +1,267 @@
+name: F21 LiDAR pilot extraction and ground TIN
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-lidar-pilot-extract.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  extract-pilot-lidar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Download four verified original ICGC LAZ tiles
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ICGC-LAZ-ORIGINALS-VERIFIED-2021-2023
+          run-id: 48787063062
+          github-token: \${{ github.token }}
+          repository: \${{ github.repository }}
+          path: source/laz
+
+      - name: Download validated F21 geometry report
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ThreeJS-geometry-final-20261211
+          run-id: 48784219200
+          github-token: \${{ github.token }}
+          repository: \${{ github.repository }}
+          path: source/geometry
+
+      - name: Download official ICGC tile index
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ICGC-tile-index-evidence
+          run-id: 48781898681
+          github-token: \${{ github.token }}
+          repository: \${{ github.repository }}
+          path: source/index
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned point-cloud processing dependencies
+        run: python -m pip install --no-cache-dir laspy==2.6.1 lazrs==0.7.0 numpy==2.1.3 scipy==1.14.1 pyproj==3.7.1
+
+      - name: Clip original LiDAR, extract ground class and build source-derived TIN
+        timeout-minutes: 150
+        run: |
+          set -euo pipefail
+          mkdir -p output/F21_LIDAR_PILOT
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, json, math, sys
+          import laspy
+          import numpy as np
+          from scipy.spatial import Delaunay
+
+          root=Path("source")
+          laz_dir=root/"laz"/"originals"
+          source_report=json.loads((root/"laz"/"report"/"F21_ICGC_LAZ_INTEGRITY.json").read_text())
+          if not source_report.get("complete") or len(source_report.get("tiles",[])) != 4:
+              raise SystemExit("The four original LAZ files are not all verified.")
+          index_path=root/"index"/"lidar-territorial-tall.json"
+          tile_index=json.loads(index_path.read_text())
+          index_crs=(tile_index.get("crs") or {}).get("properties",{}).get("name","")
+          if "25831" not in index_crs:
+              raise SystemExit(f"ICGC tile index CRS is not EPSG:25831: {index_crs}")
+
+          report_paths=list((root/"geometry").rglob("F21_THREEJS_GEOMETRY_REPORT.json"))
+          if len(report_paths)!=1:
+              raise SystemExit(f"Expected one F21 geometry report, found {len(report_paths)}")
+          geometry_report=json.loads(report_paths[0].read_text())
+          if geometry_report.get("status")!="COMPLETE":
+              raise SystemExit("F21 geometry report is not COMPLETE.")
+          bounds=[]
+          for item in geometry_report.get("building_meshes",[]):
+              b=item["geospatial_bounds"]
+              bounds.append((np.asarray(b["min"],dtype=np.float64),np.asarray(b["max"],dtype=np.float64)))
+          for item in geometry_report.get("topography_lines",[]):
+              b=item["geometry"]["geospatial_bounds"]
+              bounds.append((np.asarray(b["world_min"],dtype=np.float64),np.asarray(b["world_max"],dtype=np.float64)))
+          if not bounds:
+              raise SystemExit("Cannot recover the existing viewer WCS origin.")
+          world_min=np.min(np.stack([b[0] for b in bounds]),axis=0)
+          world_max=np.max(np.stack([b[1] for b in bounds]),axis=0)
+          scene_origin=((world_min+world_max)/2.0).tolist()
+
+          xmin,ymin,xmax,ymax=429589.59657332767,4580784.473179082,430477.97575666854,4581852.874554151
+          rng=np.random.default_rng(20261211)
+          ground_xyz=[]
+          sample_xyz=[]
+          sample_rgb=[]
+          sample_class=[]
+          total_inside=0
+          ground_inside=0
+          class_counts={}
+          rgb_nonzero=0
+          rgb_samples=0
+          header_checks=[]
+          files=sorted(laz_dir.glob("*.laz"))
+          if len(files)!=4:
+              raise SystemExit(f"Expected four original LAZ files, found {len(files)}")
+
+          for path in files:
+              with laspy.open(path) as reader:
+                  header=reader.header
+                  crs=header.parse_crs()
+                  epsg=crs.to_epsg() if crs else None
+                  item={
+                    "file":path.name,
+                    "header_point_count":int(header.point_count),
+                    "point_format":int(header.point_format.id),
+                    "point_record_length":int(header.point_format.size),
+                    "las_version":str(header.version),
+                    "header_scales":[float(x) for x in header.scales],
+                    "header_offsets":[float(x) for x in header.offsets],
+                    "crs_epsg_from_las":epsg,
+                    "crs_wkt_from_las":crs.to_wkt() if crs else None,
+                    "header_bounds":{"min":[float(x) for x in header.mins],"max":[float(x) for x in header.maxs]}
+                  }
+                  if epsg not in (None,25831):
+                      raise SystemExit(f"{path.name} has unexpected LAS CRS EPSG:{epsg}")
+                  header_checks.append(item)
+                  decoded=0
+                  for chunk in reader.chunk_iterator(1_000_000):
+                      decoded+=len(chunk)
+                      x=np.asarray(chunk.x,dtype=np.float64)
+                      y=np.asarray(chunk.y,dtype=np.float64)
+                      z=np.asarray(chunk.z,dtype=np.float64)
+                      mask=(x>=xmin)&(x<=xmax)&(y>=ymin)&(y<=ymax)
+                      if not np.any(mask):
+                          continue
+                      ids=np.flatnonzero(mask)
+                      total_inside+=len(ids)
+                      classes=np.asarray(chunk.classification,dtype=np.uint8)[mask]
+                      unique,counts=np.unique(classes,return_counts=True)
+                      for cls,count in zip(unique,counts):
+                          key=str(int(cls)); class_counts[key]=class_counts.get(key,0)+int(count)
+                      ground_mask=classes==2
+                      if np.any(ground_mask):
+                          selected=ids[ground_mask]
+                          ground_xyz.append(np.column_stack((x[selected],y[selected],z[selected])))
+                          ground_inside+=len(selected)
+                      take=rng.random(len(ids))<0.05
+                      if np.any(take):
+                          chosen=ids[take]
+                          sample_xyz.append(np.column_stack((x[chosen],y[chosen],z[chosen])))
+                          sample_class.append(np.asarray(chunk.classification,dtype=np.uint8)[chosen])
+                          if all(hasattr(chunk,k) for k in ("red","green","blue")):
+                              rgb=np.column_stack((chunk.red[chosen],chunk.green[chosen],chunk.blue[chosen])).astype(np.uint16)
+                              rgb_nonzero+=int(np.count_nonzero(rgb))
+                              rgb_samples+=int(rgb.size)
+                              sample_rgb.append(rgb)
+                          else:
+                              sample_rgb.append(np.zeros((len(chosen),3),dtype=np.uint16))
+                  if decoded!=int(header.point_count):
+                      raise SystemExit(f"Decoded count mismatch for {path.name}: {decoded} != {header.point_count}")
+                  item["decoded_point_count"]=decoded
+
+          if not ground_xyz:
+              raise SystemExit("No class-2 ground points intersect the pilot bbox.")
+          ground=np.concatenate(ground_xyz,axis=0)
+          # Remove duplicate XY returns, retaining the lowest original ground elevation.
+          order=np.lexsort((ground[:,2],ground[:,1],ground[:,0]))
+          sorted_ground=ground[order]
+          _,unique_idx=np.unique(sorted_ground[:,:2],axis=0,return_index=True)
+          ground=sorted_ground[np.sort(unique_idx)]
+          if len(ground)<3:
+              raise SystemExit("Insufficient unique ground points for a terrain TIN.")
+
+          xy=ground[:,:2]
+          triangulation=Delaunay(xy)
+          triangles=triangulation.simplices.astype(np.int64,copy=False)
+          p0=xy[triangles[:,0]]
+          p1=xy[triangles[:,1]]
+          p2=xy[triangles[:,2]]
+          e01=np.linalg.norm(p1-p0,axis=1)
+          e12=np.linalg.norm(p2-p1,axis=1)
+          e20=np.linalg.norm(p0-p2,axis=1)
+          max_edge=np.maximum(np.maximum(e01,e12),e20)
+          max_edge_limit=2.5
+          keep=max_edge<=max_edge_limit
+          triangles=triangles[keep]
+          if len(triangles)==0:
+              raise SystemExit("No terrain triangles survived the 2.5m edge-gap filter.")
+
+          out=Path("output/F21_LIDAR_PILOT")
+          origin=np.asarray(scene_origin,dtype=np.float64)
+          terrain_local=np.column_stack((ground[:,0]-origin[0],ground[:,1]-origin[1],ground[:,2]-origin[2])).astype("<f4")
+          terrain_local.tofile(out/"terrain_positions.f32")
+          triangles.astype("<u4").tofile(out/"terrain_indices.u32")
+
+          sample=np.concatenate(sample_xyz,axis=0) if sample_xyz else np.empty((0,3),dtype=np.float64)
+          sample_cls=np.concatenate(sample_class,axis=0) if sample_class else np.empty((0,),dtype=np.uint8)
+          rgb16=np.concatenate(sample_rgb,axis=0) if sample_rgb else np.zeros((len(sample),3),dtype=np.uint16)
+          if rgb16.size and int(rgb16.max())>255:
+              rgb8=(rgb16>>8).astype(np.uint8)
+          else:
+              rgb8=rgb16.astype(np.uint8)
+          sample_local=np.column_stack((sample[:,0]-origin[0],sample[:,1]-origin[1],sample[:,2]-origin[2])).astype("<f4")
+          sample_local.tofile(out/"lidar_sample_positions.f32")
+          rgb8.tofile(out/"lidar_sample_rgb.u8")
+          sample_cls.astype("u1").tofile(out/"lidar_sample_class.u8")
+
+          def sha256(path):
+              h=hashlib.sha256()
+              with open(path,"rb") as f:
+                  for block in iter(lambda:f.read(8*1024*1024),b""): h.update(block)
+              return h.hexdigest()
+          manifest={
+            "status":"COMPLETE",
+            "source":"ICGC LiDAR Territorial v3r1 2021-2023 original LAZ",
+            "source_crs":"EPSG:25831",
+            "source_vertical_datum":"Not explicitly encoded in the LAZ headers; original Z values preserved without vertical transformation.",
+            "pilot_bbox_epsg25831":{"xmin":xmin,"ymin":ymin,"xmax":xmax,"ymax":ymax},
+            "viewer_scene_origin_wcs":scene_origin,
+            "source_tiles":source_report["tiles"],
+            "las_headers":header_checks,
+            "pilot_point_count_all_classes":total_inside,
+            "pilot_point_count_ground_class_2":ground_inside,
+            "ground_vertex_count_unique_xy":int(len(ground)),
+            "ground_class_counts":class_counts,
+            "terrain":{"method":"2D Delaunay TIN from original LAS class-2 ground returns","triangle_count":int(len(triangles)),"max_triangle_edge_m":max_edge_limit,"triangles_removed_for_long_edges":int((~keep).sum()),"edge_length_percentiles_m":{"p50":float(np.percentile(max_edge,50)),"p95":float(np.percentile(max_edge,95)),"p99":float(np.percentile(max_edge,99))},"no_data_policy":"Triangles with any edge longer than 2.5m are omitted; no synthetic fill or vertical draping."},
+            "lidar_visual_sample":{"method":"Deterministic 5% sample of original points inside pilot bbox","seed":20261211,"sample_point_count":int(len(sample)),"rgb_nonzero_fraction":float(rgb_nonzero/max(1,rgb_samples))},
+            "coordinate_transform":{"stored_vertex_order":"[Easting-sceneOriginX, Northing-sceneOriginY, Elevation-sceneOriginZ]","viewer_parent_rotation_x_radians":-math.pi/2},
+            "files":{}
+          }
+          for p in sorted(out.iterdir()):
+              if p.is_file(): manifest["files"][p.name]={"bytes":p.stat().st_size,"sha256":sha256(p)}
+          (out/"F21_LIDAR_PILOT_MANIFEST.json").write_text(json.dumps(manifest,indent=2,ensure_ascii=False)+"\n")
+          print("F21_LIDAR_PILOT_RESULT",json.dumps({
+            "status":manifest["status"],
+            "pilot_point_count_all_classes":total_inside,
+            "pilot_point_count_ground_class_2":ground_inside,
+            "ground_vertex_count_unique_xy":len(ground),
+            "terrain_triangles":len(triangles),
+            "lidar_sample_points":len(sample),
+            "scene_origin":scene_origin,
+            "las_crs_epsg":[x["crs_epsg_from_las"] for x in header_checks],
+            "files":{p.name:p.stat().st_size for p in out.iterdir() if p.is_file()}
+          },ensure_ascii=False))
+          PY
+
+      - name: Upload source-derived pilot LiDAR and terrain TIN
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-LIDAR-PILOT-GROUND-TIN-AND-POINTS
+          path: output/F21_LIDAR_PILOT/
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
+
+      - name: Upload LiDAR processing diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-LIDAR-PILOT-PROCESSING-REPORT
+          path: output/F21_LIDAR_PILOT/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
