@@ -320,6 +320,10 @@ async function loadLidarAndOrthophoto() {
     formatNumber(samplePositions.length / 3) + " punts",
     false
   );
+  if (new URLSearchParams(window.location.search).has("qa")) {
+    window.__F21_FIT_TERRAIN__ = () => fitCamera(terrain);
+    window.__F21_FIT_SCENE__ = () => fitCamera(worldGroup);
+  }
   return {
     terrainVertices: positions.length / 3,
     terrainTriangles: indices.length / 3,
@@ -328,9 +332,9 @@ async function loadLidarAndOrthophoto() {
   };
 }
 
-function fitCamera() {
+function fitCamera(targetObject = worldGroup) {
   worldGroup.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(worldGroup);
+  const box = new THREE.Box3().setFromObject(targetObject);
   if (box.isEmpty()) return;
   const size = box.getSize(new THREE.Vector3());
   const center = box.getCenter(new THREE.Vector3());
