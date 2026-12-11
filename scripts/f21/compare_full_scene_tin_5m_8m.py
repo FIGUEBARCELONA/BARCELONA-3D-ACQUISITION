@@ -11,7 +11,7 @@ from rasterio.transform import from_origin
 
 p=argparse.ArgumentParser()
 for n in ("root","geometry","coverage","old_laz","new_laz","ortho","builder","barris","report"):
-    p.add_argument("--"+n,required=True,type=Path)
+    p.add_argument("--"+n.replace("_","-"),"--"+n,required=True,type=Path)
 a=p.parse_args()
 root=a.root; root.mkdir(parents=True,exist_ok=True)
 variants={}
