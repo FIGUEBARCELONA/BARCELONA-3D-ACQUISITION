@@ -464,7 +464,16 @@ def main():
             scene_mins.append(bounds["min"])
             scene_maxs.append(bounds["max"])
     for line in report.get("topography_lines", []):
-        bounds = line.get("geometry", {}).get("geospatial_bounds")
+        source_path = str(line.get("source_dgn", "")).replace("\\", "/")
+        if "sources/" in source_path:
+            line["source_dgn"] = source_path[source_path.index("sources/"):]
+        geometry = line.get("geometry", {})
+        for buffer in geometry.get("buffers", {}).values():
+            buffer_path = str(buffer.get("path", "")).replace("\\", "/")
+            marker_path = "data/F21_THREEJS_GEOMETRY/"
+            if marker_path in buffer_path:
+                buffer["path"] = buffer_path[buffer_path.index(marker_path):]
+        bounds = geometry.get("geospatial_bounds")
         if bounds and bounds.get("world_min") and bounds.get("world_max"):
             scene_mins.append(bounds["world_min"])
             scene_maxs.append(bounds["world_max"])
