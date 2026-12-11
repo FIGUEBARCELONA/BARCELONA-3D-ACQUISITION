@@ -102,7 +102,7 @@ for tag,v in variants.items():
         near=(sy[:,None]|sx[None,:])&gap
         seam[code]={"uncovered_open_ground_within_2m_of_partition_gridline_m2":int(near.sum())*4,"interpretation":"seam-proximity indicator; a visual crack requires separate geometric inspection"}
     t=m["terrain"]; rej=t.get("triangulation_rejections",{})
-    outbytes=sum((out[z[k]).stat().st_size for z in t["mesh_tiles"] for k in ("positions_file","indices_file")))
+    outbytes=sum((out / z[k]).stat().st_size for z in t["mesh_tiles"] for k in ("positions_file","indices_file"))
     v["per_barrio"]=per; v["seam_proximity"]=seam; v["triangle_area_sum_all_partitions_m2"]=triangle_area; v["triangles_reconstructed"]=tri_count
     v["memory_and_size"]={"peak_process_rss_kib":v["peak_rss_kib"],"mesh_binary_bytes":outbytes,"mesh_vertex_bytes":t["mesh_vertex_count_with_partition_duplicates"]*12,"mesh_index_bytes":t["triangle_count"]*12}
     v["triangulation_rejections"]=rej
