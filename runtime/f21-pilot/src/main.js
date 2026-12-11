@@ -1,0 +1,293 @@
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import "./style.css";
+
+const byId = (id) => document.getElementById(id);
+const viewport = byId("viewport");
+const loadingPanel = byId("loading-panel");
+const loadingMessage = byId("loading-message");
+const progressBar = byId("progress-bar");
+const progressValue = byId("progress-value");
+const runtimeState = byId("runtime-state");
+const layerControls = byId("layer-controls");
+const fitButton = byId("fit-button");
+const resetButton = byId("reset-button");
+const assetBase = new URL("./", window.location.href);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x131c25);
+const camera = new THREE.PerspectiveCamera(48, 1, 0.1, 50000);
+camera.up.set(0, 1, 0);
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.setClearColor(0x131c25, 1);
+viewport.prepend(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.065;
+controls.screenSpacePanning = true;
+controls.minDistance = 1;
+controls.maxPolarAngle = Math.PI * 0.49;
+
+const worldGroup = new THREE.Group();
+worldGroup.name = "Barcelona F21 WCS scene";
+worldGroup.rotation.x = -Math.PI / 2;
+scene.add(worldGroup);
+scene.add(new THREE.HemisphereLight(0xe4f0f6, 0x5b6268, 1.65));
+const keyLight = new THREE.DirectionalLight(0xfff5e8, 2.0);
+keyLight.position.set(-900, 1800, 1200);
+scene.add(keyLight);
+const fillLight = new THREE.DirectionalLight(0xb7d2e0, 0.65);
+fillLight.position.set(1200, 700, -1000);
+scene.add(fillLight);
+
+let sceneOrigin = [0, 0, 0];
+let animationStarted = false;
+
+function setProgress(percent, message) {
+  const value = Math.max(0, Math.min(100, Math.round(percent)));
+  progressBar.style.width = value + "%";
+  progressValue.textContent = value + "%";
+  loadingMessage.textContent = message;
+}
+function setRuntimeState(value) {
+  runtimeState.textContent = value;
+}
+function assetUrl(path) {
+  const normalized = String(path || "").replace(/\\/g, "/");
+  const marker = "data/F21_THREEJS_GEOMETRY/";
+  const index = normalized.lastIndexOf(marker);
+  if (index < 0) throw new Error("Ruta de recurs fora del paquet F21: " + path);
+  return new URL(normalized.slice(index), assetBase).href;
+}
+async function fetchJson(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error("No s'ha pogut llegir " + url + " (" + response.status + ")");
+  return response.json();
+}
+async function fetchBuffer(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error("No s'ha pogut descarregar " + url + " (" + response.status + ")");
+  return response.arrayBuffer();
+}
+function unionBounds(boundsList) {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (const bounds of boundsList) {
+    for (let axis = 0; axis < 3; axis++) {
+      min[axis] = Math.min(min[axis], bounds.min[axis]);
+      max[axis] = Math.max(max[axis], bounds.max[axis]);
+    }
+  }
+  return { min, max };
+}
+function formatNumber(value) {
+  return new Intl.NumberFormat("ca-ES").format(value);
+}
+function shortLineName(line) {
+  const p = String(line.geometry?.buffers?.segments?.path || "").replace(/\\/g, "/");
+  const match = p.match(/topography_lines\/([^/]+)\/segments\.f32$/);
+  if (!match) return "Topografia 3D";
+  return match[1].replace(/^current_/, "").replace(/^0+/, "").replace(/_/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+function addLayerControl(label, object, countText, checked = true) {
+  const wrapper = document.createElement("label");
+  wrapper.className = "layer-control";
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.checked = checked;
+  checkbox.addEventListener("change", () => { object.visible = checkbox.checked; });
+  const title = document.createElement("span");
+  title.textContent = label;
+  const count = document.createElement("span");
+  count.className = "layer-count";
+  count.textContent = countText;
+  wrapper.append(checkbox, title, count);
+  layerControls.append(wrapper);
+}
+async function loadBuilding(entry, material) {
+  const [positionsBuffer, normalsBuffer, items] = await Promise.all([
+    fetchBuffer(assetUrl(entry.buffers.positions.path)),
+    fetchBuffer(assetUrl(entry.buffers.normals.path)),
+    fetchJson(assetUrl(entry.items_path)),
+  ]);
+  const positions = new Float32Array(positionsBuffer);
+  const normals = new Float32Array(normalsBuffer);
+  if (positions.length === 0 || positions.length !== normals.length || positions.length % 9 !== 0) {
+    throw new Error("Buffers MESH invàlids al paquet " + entry.barrio);
+  }
+  const activeItems = items.filter((item) => item.vertex_count > 0);
+  const batched = new THREE.BatchedMesh(activeItems.length, positions.length / 3, positions.length * 2, material);
+  batched.name = "Edificació municipal · Barri " + entry.barrio;
+  batched.sortObjects = false;
+  batched.perObjectFrustumCulled = true;
+  const matrix = new THREE.Matrix4();
+  let instanceCount = 0;
+
+  for (const item of items) {
+    if (!item.vertex_count) continue;
+    if (!Array.isArray(item.origin_float64) || item.origin_float64.length !== 3) {
+      throw new Error("Falta l'origen WCS de l'entitat " + item.handle);
+    }
+    const start = item.start_vertex * 3;
+    const end = (item.start_vertex + item.vertex_count) * 3;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(positions.subarray(start, end), 3));
+    geometry.setAttribute("normal", new THREE.BufferAttribute(normals.subarray(start, end), 3));
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+    const geometryId = batched.addGeometry(geometry);
+    const instanceId = batched.addInstance(geometryId);
+    matrix.makeTranslation(
+      item.origin_float64[0] - sceneOrigin[0],
+      item.origin_float64[1] - sceneOrigin[1],
+      item.origin_float64[2] - sceneOrigin[2]
+    );
+    batched.setMatrixAt(instanceId, matrix);
+    geometry.dispose();
+    instanceCount++;
+  }
+  batched.computeBoundingBox();
+  batched.computeBoundingSphere();
+  if (batched.instanceCount !== instanceCount) throw new Error("BatchedMesh ha perdut entitats del paquet " + entry.barrio);
+  worldGroup.add(batched);
+  return { object: batched, entities: instanceCount, triangles: positions.length / 9 };
+}
+async function loadTopographyLine(line, material) {
+  const [segmentsBuffer, colorsBuffer] = await Promise.all([
+    fetchBuffer(assetUrl(line.geometry.buffers.segments.path)),
+    fetchBuffer(assetUrl(line.geometry.buffers.colors.path)),
+  ]);
+  const segments = new Float32Array(segmentsBuffer);
+  const colors = new Uint8Array(colorsBuffer);
+  if (segments.length === 0 || segments.length % 6 !== 0 || colors.length !== segments.length) {
+    throw new Error("Buffers DGN de línies invàlids: " + shortLineName(line));
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.BufferAttribute(segments, 3));
+  geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3, true));
+  const object = new THREE.LineSegments(geometry, material);
+  object.name = shortLineName(line);
+  const origin = line.geometry.geospatial_bounds.origin;
+  object.position.set(origin[0] - sceneOrigin[0], origin[1] - sceneOrigin[1], origin[2] - sceneOrigin[2]);
+  worldGroup.add(object);
+  return { object, segments: line.geometry.line_segment_count };
+}
+function fitCamera() {
+  worldGroup.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(worldGroup);
+  if (box.isEmpty()) return;
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const maxDimension = Math.max(size.x, size.y, size.z, 1);
+  camera.near = Math.max(0.05, maxDimension / 50000);
+  camera.far = maxDimension * 30;
+  camera.position.set(center.x + maxDimension * 0.85, center.y + maxDimension * 0.72, center.z + maxDimension * 1.15);
+  camera.updateProjectionMatrix();
+  controls.target.copy(center);
+  controls.update();
+}
+function resize() {
+  const width = Math.max(1, viewport.clientWidth);
+  const height = Math.max(1, viewport.clientHeight);
+  camera.aspect = width / height;
+  camera.updateProjectionMatrix();
+  renderer.setSize(width, height, false);
+}
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+}
+function startAnimation() {
+  if (animationStarted) return;
+  animationStarted = true;
+  resize();
+  animate();
+}
+
+async function start() {
+  try {
+    setRuntimeState("CARREGANT");
+    setProgress(3, "Llegint el manifest i les metadades de geometria…");
+    const reportUrl = new URL("reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json", assetBase);
+    const report = await fetchJson(reportUrl.href);
+    if (!report.building_meshes || report.building_meshes.length !== 4) {
+      throw new Error("El manifest no conté els quatre paquets municipals esperats.");
+    }
+    const notReady = report.building_meshes.filter((entry) =>
+      !["THREEJS_MESH_READY", "THREEJS_MESH_READY_WITH_ZERO_AREA_FACES_OMITTED"].includes(entry.status)
+    );
+    if (notReady.length) throw new Error("Hi ha paquets MESH sense validació Three.js completa.");
+
+    const elevatedLines = (report.topography_lines || []).filter((line) => {
+      const bounds = line.geometry?.geospatial_bounds;
+      return line.status === "THREEJS_LINES_READY" && bounds && (bounds.world_max[2] - bounds.world_min[2]) > 0.01;
+    });
+    const boundsList = report.building_meshes.map((entry) => entry.geospatial_bounds);
+    for (const line of elevatedLines) {
+      boundsList.push({ min: line.geometry.geospatial_bounds.world_min, max: line.geometry.geospatial_bounds.world_max });
+    }
+    const worldBounds = unionBounds(boundsList);
+    sceneOrigin = worldBounds.min.map((v, i) => (v + worldBounds.max[i]) / 2);
+    byId("scene-caption").textContent = "BARCELONA · EPSG:25831 · ORIGEN LOCAL WCS";
+
+    const buildingMaterial = new THREE.MeshStandardMaterial({
+      color: 0xb9c4cb,
+      roughness: 0.94,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+    let totalEntities = 0;
+    let totalTriangles = 0;
+    for (let i = 0; i < report.building_meshes.length; i++) {
+      const entry = report.building_meshes[i];
+      setProgress(8 + (i / 4) * 58, "Carregant DWG 3D municipal · Barri " + entry.barrio + "…");
+      const loaded = await loadBuilding(entry, buildingMaterial);
+      totalEntities += loaded.entities;
+      totalTriangles += loaded.triangles;
+      addLayerControl("Edificació · Barri " + entry.barrio, loaded.object, formatNumber(loaded.triangles) + " tri.");
+    }
+
+    const lineMaterial = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.82, depthWrite: false });
+    let totalLineSegments = 0;
+    for (let i = 0; i < elevatedLines.length; i++) {
+      const line = elevatedLines[i];
+      setProgress(68 + (i / Math.max(1, elevatedLines.length)) * 27, "Carregant línies DGN 3D · " + shortLineName(line) + "…");
+      const loaded = await loadTopographyLine(line, lineMaterial);
+      totalLineSegments += loaded.segments;
+      addLayerControl("Topografia · " + shortLineName(line), loaded.object, formatNumber(loaded.segments) + " seg.");
+    }
+
+    byId("stat-tiles").textContent = formatNumber(report.building_meshes.length);
+    byId("stat-entities").textContent = formatNumber(totalEntities);
+    byId("stat-triangles").textContent = formatNumber(totalTriangles);
+    byId("stat-lines").textContent = formatNumber(totalLineSegments);
+    byId("scene-status").textContent = "GEOMETRIA ORIGINAL CARREGADA";
+    setRuntimeState("VALIDAT");
+    setProgress(100, "Geometria municipal carregada al runtime Three.js 0.182.0.");
+    loadingPanel.classList.add("hidden");
+    fitButton.disabled = false;
+    resetButton.disabled = false;
+    fitCamera();
+    startAnimation();
+  } catch (error) {
+    console.error(error);
+    setRuntimeState("ERROR");
+    byId("scene-status").textContent = "ERROR DE CÀRREGA";
+    loadingMessage.textContent = String(error.message || error);
+    loadingPanel.classList.remove("hidden");
+    loadingPanel.classList.add("error");
+  }
+}
+
+fitButton.addEventListener("click", fitCamera);
+resetButton.addEventListener("click", fitCamera);
+window.addEventListener("resize", resize);
+resize();
+start();
