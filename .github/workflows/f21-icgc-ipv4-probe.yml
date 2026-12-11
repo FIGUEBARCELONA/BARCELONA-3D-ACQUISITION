@@ -150,6 +150,33 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+
+      - name: Test ICGC proxy relay for original LiDAR LAZ bytes
+        run: |
+          set +e
+          mkdir -p /tmp/icgc-proxy-laz
+          for tile in 429580 429581 430580 430581; do
+            if [[ "$tile" == 4295* ]]; then block=4258; else block=4358; fi
+            url="https://proxy.icgc.cat/proxy/proxy_icgc.cgi?url=https://datacloud.icgc.cat/datacloud/lidar-territorial/laz_unzip/full10km${block}/lidar-territorial-v3r1-full1km${tile}-2021-2023.laz"
+            echo "PROXY_LAZ_TILE=$tile URL=$url"
+            curl -4 -L --connect-timeout 10 --max-time 90 --range 0-4095 --silent --show-error \
+              -D "/tmp/icgc-proxy-laz/${tile}.headers" \
+              -o "/tmp/icgc-proxy-laz/${tile}.range" \
+              -w "TILE=$tile HTTP=%{http_code} TYPE=%{content_type} BYTES=%{size_download} TOTAL=%{time_total}\\n" "$url"
+            echo "CURL_EXIT=$?"
+            file "/tmp/icgc-proxy-laz/${tile}.range" 2>/dev/null || true
+            wc -c "/tmp/icgc-proxy-laz/${tile}.range" 2>/dev/null || true
+          done
+      - name: Preserve proxy LAZ range evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-proxy-LAZ-range-probe
+          path: /tmp/icgc-proxy-laz/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
+
       - name: Retrieve official WMS capabilities and test raster exports
         run: |
           set +e
