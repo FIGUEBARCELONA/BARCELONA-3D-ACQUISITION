@@ -2,9 +2,10 @@ name: F21 ICGC download portal DOM and API probe
 on:
   push:
     branches:
-      - work/f21-pilot-source-recovery-20261211
+      - work/f21-full-scene-integration-20261211
     paths:
       - ".github/workflows/f21-icgc-appdownloads-portal-probe.yml"
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -20,7 +21,7 @@ jobs:
       - name: Install pinned Playwright
         run: |
           npm init -y
-          npm install --no-audit --no-fund playwright
+          npm install --no-audit --no-fund playwright@1.58.0
           npx playwright install --with-deps chromium
 
       - name: Inspect ICGC public download portal controls and network endpoints
