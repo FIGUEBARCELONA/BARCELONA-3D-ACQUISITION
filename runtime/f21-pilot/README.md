@@ -41,3 +41,8 @@ Then open http://localhost:8000.
 This is a structural-geometry pilot, not the finished photorealistic Barcelona/AMB clone. It does not claim to contain the LiDAR point cloud, terrain mesh, local orthophoto COGs, photogrammetric façade textures, roads, street furniture, vehicles or the complete metropolitan area. Those original sources must be recovered, checked for coordinate/datum compatibility and integrated before the pilot can be treated as a faithful surface-level replica.
 
 No invented buildings, textures, materials or terrain are added to fill missing data.
+
+
+## LiDAR terrain and orthophoto integration
+
+The runtime build imports the verified ICGC LiDAR pilot artifact and the official ICGC Ortofoto Local WMS mosaic. The terrain is a Delaunay TIN derived only from original LAS class-2 ground returns (679,942 unique XY vertices and 775,355 triangles). Triangles crossing gaps greater than 2.5 m are omitted; no synthetic terrain fill is generated. A deterministic 5% sample of original LiDAR returns (1,112,431 points) is available as a separate optional layer. The original 10 cm/pixel orthophoto mosaic and georeferenced GeoTIFF remain preserved in the acquisition artifact; the runtime uses a downsampled 20 cm/pixel JPEG texture for browser/GPU efficiency, draped through UV coordinates derived from the exact EPSG:25831 source bounds. The source vertical datum is not explicitly encoded in the LAZ headers; original Z values are preserved without vertical transformation. The six 2D DGN planimetric layers remain at source Z=0 and are not draped until an authoritative terrain surface covers their full extents.
