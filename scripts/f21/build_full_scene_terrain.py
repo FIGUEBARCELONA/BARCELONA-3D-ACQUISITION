@@ -144,7 +144,7 @@ def build_mesh_tiles(
     cell_size: float,
     max_edge: float,
     halo: float,
-) -> tuple[list[dict], int, int, float]:
+) -> tuple[list[dict], int, int, float, dict]:
     rows, columns = np.nonzero(best_valid)
     all_xyz = best_xyz[rows, columns]
     all_x = all_xyz[:, 0]
@@ -161,6 +161,7 @@ def build_mesh_tiles(
     total_vertices = 0
     total_triangles = 0
     total_area = 0.0
+    rejection_counts = {"candidate_triangles": 0, "discarded_max_edge": 0, "discarded_area": 0, "discarded_outside_partition_core": 0, "accepted_triangles": 0}
     edge_limit_squared = max_edge * max_edge
 
     for tile_y in range(int(y_start), int(y_stop), 1000):
@@ -201,12 +202,16 @@ def build_mesh_tiles(
             area = np.abs(cross) * 0.5
             centroid_x = (a[:, 0] + b[:, 0] + c[:, 0]) / 3.0
             centroid_y = (a[:, 1] + b[:, 1] + c[:, 1]) / 3.0
-            keep = (
-                (max_edge2 <= edge_limit_squared) &
-                (area > 0.02) &
-                (centroid_x >= core["xmin"]) & (centroid_x <= core["xmax"]) &
-                (centroid_y >= core["ymin"]) & (centroid_y <= core["ymax"])
-            )
+            within_edge = max_edge2 <= edge_limit_squared
+            valid_area = area > 0.02
+            in_core = ((centroid_x >= core["xmin"]) & (centroid_x <= core["xmax"]) &
+                       (centroid_y >= core["ymin"]) & (centroid_y <= core["ymax"]))
+            keep = within_edge & valid_area & in_core
+            rejection_counts["candidate_triangles"] += int(len(simplices))
+            rejection_counts["discarded_max_edge"] += int(np.count_nonzero(~within_edge))
+            rejection_counts["discarded_area"] += int(np.count_nonzero(within_edge & ~valid_area))
+            rejection_counts["discarded_outside_partition_core"] += int(np.count_nonzero(within_edge & valid_area & ~in_core))
+            rejection_counts["accepted_triangles"] += int(np.count_nonzero(keep))
             selected_triangles = simplices[keep]
             if len(selected_triangles) == 0:
                 raise SystemExit(f"No supported terrain triangles for partition E{tile_x} N{tile_y}.")
@@ -259,7 +264,7 @@ def build_mesh_tiles(
                                 (int(y_stop - y_start) // 1000))
     if len(mesh_tiles) != expected_partition_count:
         raise SystemExit(f"Expected {expected_partition_count} terrain partitions, built {len(mesh_tiles)}.")
-    return mesh_tiles, total_vertices, total_triangles, total_area
+    return mesh_tiles, total_vertices, total_triangles, total_area, rejection_counts
 
 
 def main() -> None:
@@ -452,7 +457,7 @@ def main() -> None:
         raise SystemExit(f"Unexpectedly sparse full-scene ground grid: {valid_cells} occupied cells.")
 
     args.output_root.mkdir(parents=True, exist_ok=True)
-    mesh_tiles, total_vertices, total_triangles, total_area = build_mesh_tiles(
+    mesh_tiles, total_vertices, total_triangles, total_area, rejection_counts = build_mesh_tiles(
         best_xyz, best_valid, scene, origin, args.output_root,
         args.cell_size_m, args.max_triangle_edge_m, args.partition_halo_m,
     )
@@ -507,6 +512,7 @@ def main() -> None:
             "synthetic_vertices_added": 0,
             "interpolated_vertices_added": 0,
             "unsupported_long_edges_removed": True,
+            "triangulation_rejections": rejection_counts,
             "mesh_tiles": mesh_tiles,
         },
         "point_cloud_sample": {
