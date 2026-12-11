@@ -24,8 +24,8 @@ jobs:
         with:
           name: F21-ThreeJS-FULL-SCENE-RUNTIME-20261211
           run-id: 48826643391
-          github-token: \${{ github.token }}
-          repository: \${{ github.repository }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
           path: runtime
 
       - name: Set up Node.js 22
