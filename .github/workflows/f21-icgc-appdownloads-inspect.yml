@@ -1,0 +1,83 @@
+name: F21 inspect ICGC GeoTIFF area-download endpoint
+on:
+  push:
+    branches:
+      - work/f21-full-scene-qa-20261211
+permissions:
+  contents: read
+jobs:
+  inspect-icgc-download-app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout QA branch
+        uses: actions/checkout@v4
+        with:
+          ref: work/f21-full-scene-qa-20261211
+
+      - name: Fetch the public ICGC download portal and inspect its client API
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/icgc-app-inspect
+          curl --fail --location --retry 3 \
+            --user-agent "F21-open-data-source-validation/1.0" \
+            "https://visors.icgc.cat/appdownloads/?c=fmevtld" \
+            -o /tmp/icgc-app-inspect/appdownloads.html
+          python - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.parse import urljoin
+          import json, re, subprocess
+
+          root=Path("/tmp/icgc-app-inspect")
+          base="https://visors.icgc.cat/appdownloads/"
+          class Parser(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.scripts=[]
+              def handle_starttag(self,tag,attrs):
+                  if tag.lower()=="script":
+                      src=dict(attrs).get("src")
+                      if src:
+                          self.scripts.append(urljoin(base,src))
+
+          parser=Parser()
+          parser.feed((root/"appdownloads.html").read_text(errors="replace"))
+          script_urls=list(dict.fromkeys(parser.scripts))
+          fetched=[]
+          for i,url in enumerate(script_urls[:30]):
+              target=root/f"bundle_{i:02d}.js"
+              p=subprocess.run(
+                  ["curl","--fail","--location","--silent","--show-error","--retry","2",url,"-o",str(target)],
+                  text=True,capture_output=True
+              )
+              if p.returncode==0 and target.exists():
+                  fetched.append({"url":url,"file":target.name,"bytes":target.stat().st_size})
+          patterns=[
+              r'''https?://[^\\s"'<>]+''',
+              r'''/[^\\s"'<>]*(?:api|download|geotiff|fmevt|elevation)[^\\s"'<>]*''',
+              r'''[^\\s"'<>]*(?:download|geotiff|fmevt|elevation)[^\\s"'<>]*'''
+          ]
+          matches=set()
+          for item in fetched:
+              text=(root/item["file"]).read_text(errors="replace")
+              for pattern in patterns:
+                  matches.update(re.findall(pattern,text,re.I))
+          report={
+              "page_bytes":(root/"appdownloads.html").stat().st_size,
+              "script_urls_found":len(script_urls),
+              "scripts_fetched":fetched,
+              "endpoint_candidates":sorted(matches)[:500]
+          }
+          (root/"ICGC_APPDOWNLOADS_ENDPOINT_REPORT.json").write_text(json.dumps(report,indent=2)+"\\n")
+          print(json.dumps(report,indent=2))
+          PY
+
+      - name: Upload ICGC download-portal endpoint inspection
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-APPDOWNLOADS-ENDPOINT-INSPECTION-20261211
+          path: /tmp/icgc-app-inspect/
+          if-no-files-found: warn
+          retention-days: 30
