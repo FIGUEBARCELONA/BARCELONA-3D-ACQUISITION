@@ -223,6 +223,10 @@ jobs:
                   elevated_topography_layers: topo3dRows.length,
                   planimetric_2d_layers: plan2dRows.length,
                   planimetric_2d_checked: plan2dRows.filter(row => row.querySelector("input")?.checked).length,
+                  terrain_layers: rows.filter(row => row.textContent.includes("Terreny LiDAR + ortofoto")).length,
+                  terrain_checked: rows.filter(row => row.textContent.includes("Terreny LiDAR + ortofoto") && row.querySelector("input")?.checked).length,
+                  lidar_point_layers: rows.filter(row => row.textContent.includes("Núvol de punts LiDAR")).length,
+                  lidar_points_checked: rows.filter(row => row.textContent.includes("Núvol de punts LiDAR") && row.querySelector("input")?.checked).length,
                   canvas_width: canvas?.width || 0,
                   canvas_height: canvas?.height || 0,
                   webgl_context: webgl
@@ -231,6 +235,19 @@ jobs:
               await page.waitForTimeout(500);
               await page.screenshot({
                 path: "/tmp/F21_PILOT_VISUAL_VERIFICATION.png",
+                fullPage: false,
+                timeout: 180000,
+                animations: "disabled",
+                caret: "hide"
+              });
+              const surfaceRows = page.locator("#layer-controls .layer-control").filter({ hasText: "Terreny LiDAR + ortofoto" });
+              const lidarPointRows = page.locator("#layer-controls .layer-control").filter({ hasText: "Núvol de punts LiDAR" });
+              if (await surfaceRows.count() !== 1 || !(await surfaceRows.first().locator("input").isChecked()) ||
+                  await lidarPointRows.count() !== 1 || (await lidarPointRows.first().locator("input").isChecked())) {
+                throw new Error("LiDAR terrain/orthophoto or sampled point cloud layer state is incorrect.");
+              }
+              await page.screenshot({
+                path: "/tmp/F21_PILOT_LIDAR_TERRAIN_ORTHOPHOTO.png",
                 fullPage: false,
                 timeout: 180000,
                 animations: "disabled",
@@ -308,7 +325,11 @@ jobs:
               if (result.runtime_state !== "VALIDAT" ||
                   result.scene_status !== "GEOMETRIA ORIGINAL CARREGADA" ||
                   numeric(result.packages) !== 4 ||
-                  result.layer_controls !== 14 ||
+                  result.layer_controls !== 16 ||
+                  result.terrain_layers !== 1 ||
+                  result.terrain_checked !== 1 ||
+                  result.lidar_point_layers !== 1 ||
+                  result.lidar_points_checked !== 0 ||
                   result.building_layers !== 4 ||
                   result.topography_layers !== 10 ||
                   result.elevated_topography_layers !== 4 ||
@@ -357,6 +378,7 @@ jobs:
             /tmp/F21_PILOT_VISUAL_VERIFICATION.png
             /tmp/F21_PILOT_ALL_TEN_TOPOGRAPHY_LAYERS.png
             /tmp/F21_PILOT_PLANIMETRIC_2D_LAYERS_ONLY.png
+            /tmp/F21_PILOT_LIDAR_TERRAIN_ORTHOPHOTO.png
             /tmp/F21_PILOT_VISUAL_VERIFICATION.json
             /tmp/f21-viewer-http.log
           if-no-files-found: warn
