@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="ca">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#111820" />
+    <meta name="description" content="Barcelona 3D — F21 structural geometry pilot, Three.js 0.182.0." />
+    <title>Barcelona 3D — F21 Pilot</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark">B3D</span>
+          <div>
+            <div class="brand-title">BARCELONA 3D</div>
+            <div class="brand-subtitle">F21 · PILOT DE GEOMETRIA ESTRUCTURAL</div>
+          </div>
+        </div>
+        <div class="header-meta">
+          <span class="engine-label">THREE.JS 0.182.0</span>
+          <span id="runtime-state" class="runtime-state">INICIALITZANT</span>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <section id="viewport" class="viewport" aria-label="Visor tridimensional de Barcelona">
+          <div id="loading-panel" class="loading-panel">
+            <div class="loader-ring"></div>
+            <div class="loading-title">Preparant geometria original</div>
+            <div id="loading-message" class="loading-message">Llegint el manifest del pilot…</div>
+            <div class="progress-track"><div id="progress-bar" class="progress-bar"></div></div>
+            <div id="progress-value" class="progress-value">0%</div>
+          </div>
+          <div class="viewport-topline">
+            <span id="scene-caption">BARCELONA · EPSG:25831</span>
+            <span id="scene-status">ESPERANT DADES</span>
+          </div>
+          <div class="viewport-bottomline">
+            <span>ARROSSEGA · ORBITA</span>
+            <span>RODA · ZOOM</span>
+            <span>SHIFT + ARROSSEGAR · DESPLAÇA</span>
+          </div>
+        </section>
+
+        <aside class="side-panel">
+          <div class="panel-heading">
+            <div class="eyebrow">ENTORN DE TREBALL</div>
+            <h1>F21 Pilot</h1>
+            <p>Geometria 3D original preparada per al runtime Three.js.</p>
+          </div>
+
+          <div class="stats-grid">
+            <div class="stat"><span class="stat-value" id="stat-tiles">—</span><span class="stat-label">PAQUETS 3D</span></div>
+            <div class="stat"><span class="stat-value" id="stat-entities">—</span><span class="stat-label">ENTITATS MESH</span></div>
+            <div class="stat"><span class="stat-value" id="stat-triangles">—</span><span class="stat-label">TRIANGLES</span></div>
+            <div class="stat"><span class="stat-value" id="stat-lines">—</span><span class="stat-label">SEGMENTS 3D</span></div>
+          </div>
+
+          <section class="panel-section">
+            <div class="section-title">CAPES VISUALS</div>
+            <div id="layer-controls" class="layer-controls">
+              <div class="muted">Les capes apareixeran quan s'hagi carregat la geometria.</div>
+            </div>
+          </section>
+
+          <section class="panel-section">
+            <div class="section-title">CÀMERA</div>
+            <div class="button-row">
+              <button id="fit-button" class="action-button" type="button" disabled>Enquadrar</button>
+              <button id="reset-button" class="action-button secondary" type="button" disabled>Restablir</button>
+            </div>
+          </section>
+
+          <section class="panel-section provenance">
+            <div class="section-title">ABAST VERIFICAT</div>
+            <ul>
+              <li>DWG 3D municipals originals, convertits a MESH.</li>
+              <li>Quatre paquets de geometria, amb transformacions WCS.</li>
+              <li>Quatre conjunts DGN amb línies 3D elevades.</li>
+              <li>Coordenades mètriques EPSG:25831.</li>
+            </ul>
+          </section>
+
+          <div class="limitation">
+            <span class="limitation-mark">!</span>
+            <div>
+              <strong>Pilot estructural, no clon final</strong>
+              <p>Encara no incorpora la superfície LiDAR, les ortofotos COG ni les textures fotogramètriques. No es presenten superfícies sintètiques com si fossin dades reals.</p>
+            </div>
+          </div>
+        </aside>
+      </main>
+
+      <footer class="footer">
+        <span>BARCELONA 3D · F21</span>
+        <span>ORIGEN MUNICIPAL · GEOMETRIA PRESERVADA · COST DE LLICÈNCIA 0 €</span>
+      </footer>
+    </div>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>
