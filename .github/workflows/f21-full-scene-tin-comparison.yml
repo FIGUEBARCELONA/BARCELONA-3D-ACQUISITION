@@ -61,15 +61,10 @@ jobs:
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
           path: source/ortho_full_scene
-      - name: Acquire official Barcelona neighborhood boundary dataset
+      - name: Use custody-verified official Barcelona barrio polygons
         run: |
           set -euo pipefail
-          mkdir -p source/barris
-          curl --fail --location --retry 4 --retry-all-errors \
-            --user-agent "F21-official-neighborhood-surface-comparison/1.0" \
-            "https://opendata-ajuntament.barcelona.cat/data/dataset/808daafa-d9ce-48c0-925a-fa5afdb1ed41/resource/75197dfe-0306-4c5e-9643-34948af07fb6/download" \
-            -o source/barris/BarcelonaCiutat_Barris.json
-          test -s source/barris/BarcelonaCiutat_Barris.json
+          test -s custody/dm30/barris_geometria.original.json
       - name: Set up Python 3.12 and pinned geospatial stack
         uses: actions/setup-python@v5
         with:
@@ -105,7 +100,7 @@ jobs:
             --new-laz source/laz_additional \
             --ortho source/ortho_full_scene \
             --builder scripts/f21/build_full_scene_terrain.py \
-            --barris source/barris/BarcelonaCiutat_Barris.json \
+            --barris custody/dm30/barris_geometria.original.json \
             --report output/F21_TIN_COMPARISON/F21_TIN_5M_VS_8M_REPORT.json
       - name: Validate report completeness and equal source identities
         run: |

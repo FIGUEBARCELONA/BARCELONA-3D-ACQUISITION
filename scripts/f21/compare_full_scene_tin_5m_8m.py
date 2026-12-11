@@ -27,7 +27,7 @@ for edge in (5,8):
     print(json.dumps({"variant":tag,"build_seconds":round(elapsed,1),"peak_rss_kib":variants[tag]["peak_rss_kib"],"vertices":m["terrain"]["mesh_vertex_count_with_partition_duplicates"],"triangles":m["terrain"]["triangle_count"]}),flush=True)
 
 # Four official district-1 barrio polygons, transformed to EPSG:25831 where needed.
-raw=json.loads(a.barris.read_text()); features=raw.get("features",[]) if isinstance(raw,dict) else raw
+raw=json.loads(a.barris.read_text()); features=raw.get("features",raw.get("resultats",[])) if isinstance(raw,dict) else raw
 wanted={"01","08","09","10"}
 name_codes={"el Raval":"01","l'Antiga Esquerra de l'Eixample":"08","la Nova Esquerra de l'Eixample":"09","Sant Antoni":"10"}
 to25831=Transformer.from_crs("EPSG:4326","EPSG:25831",always_xy=True)
@@ -111,7 +111,7 @@ for tag,v in variants.items():
 
 # Source checksums prove both runs used the same original twelve LAZ tiles.
 m5=variants["5m"]; m8=variants["8m"]
-report={"status":"COMPLETE","method":"Both TINs rebuilt from the same twelve verified ICGC LAZ originals, same 2 m grid, class 2+8 returns, EPSG:25831, 1 km partitions and 10 m halo. Per-barrio coverage is rasterized on a common 2 m grid; not a claim of exact vector intersection.","analysis_grid":{"crs":"EPSG:25831","cell_size_m":cell,"width":w,"height":h,"origin_upper_left":[x0,y1]},"official_barrio_source":{"url":"https://opendata-ajuntament.barcelona.cat/data/dataset/808daafa-d9ce-48c0-925a-fa5afdb1ed41/resource/75197dfe-0306-4c5e-9643-34948af07fb6/download","source_file_sha256":hashlib.sha256(a.barris.read_bytes()).hexdigest(),"codes":sorted(wanted)},"input_identity":{"geometry_sha256":hashlib.sha256(a.geometry.read_bytes()).hexdigest(),"coverage_manifest_sha256":hashlib.sha256(a.coverage.read_bytes()).hexdigest(),"laz_tiles":[{"tile":z["tile"],"sha256":z["sha256"],"decoded_point_count":z["decoded_point_count"]} for z in m8["source_coverage"]["tiles"]]},"building_geometry_checks":building_checks,"variants":variants}
+report={"status":"COMPLETE","method":"Both TINs rebuilt from the same twelve verified ICGC LAZ originals, same 2 m grid, class 2+8 returns, EPSG:25831, 1 km partitions and 10 m halo. Per-barrio coverage is rasterized on a common 2 m grid; not a claim of exact vector intersection.","analysis_grid":{"crs":"EPSG:25831","cell_size_m":cell,"width":w,"height":h,"origin_upper_left":[x0,y1]},"official_barrio_source":{"source_file":"custody/dm30/barris_geometria.original.json","source_crs":"EPSG:25831","source_file_sha256":hashlib.sha256(a.barris.read_bytes()).hexdigest(),"codes":sorted(wanted)},"input_identity":{"geometry_sha256":hashlib.sha256(a.geometry.read_bytes()).hexdigest(),"coverage_manifest_sha256":hashlib.sha256(a.coverage.read_bytes()).hexdigest(),"laz_tiles":[{"tile":z["tile"],"sha256":z["sha256"],"decoded_point_count":z["decoded_point_count"]} for z in m8["source_coverage"]["tiles"]]},"building_geometry_checks":building_checks,"variants":variants}
 for key in ("mesh_vertices","triangles","supported_triangle_area_m2","build_seconds"):
     report.setdefault("comparison",{})[key]={"5m":m5[key],"8m":m8[key],"delta_8m_minus_5m":m8[key]-m5[key]}
 report["comparison"]["per_barrio"]={}
