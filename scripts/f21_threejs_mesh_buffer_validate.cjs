@@ -32,7 +32,8 @@ function main() {
   for (const entry of report.building_meshes || []) {
     const result = { barrio: entry.barrio, status: "PENDING" };
     try {
-      if (entry.status !== "MESH_BUFFERS_PREPARED") {
+      const acceptedSourceStatuses = ["MESH_BUFFERS_PREPARED", "MESH_BUFFERS_PREPARED_WITH_ZERO_AREA_FACES_OMITTED"];
+      if (!acceptedSourceStatuses.includes(entry.status)) {
         result.status = "SOURCE_EXPORT_NOT_READY";
         result.source_status = entry.status;
         validation.buildings.push(result);
@@ -41,6 +42,7 @@ function main() {
       const metaPath = path.resolve(entry.meta_path);
       const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
       if (!entry.mesh_count_matches_dxf_scan) throw new Error("ezdxf MESH count does not match the normalized DXF entity scan.");
+      if (meta.source_mesh.mesh_entity_count !== entry.mesh_entity_count || entry.mesh_entity_count !== entry.dxf_mesh_entity_count) throw new Error("MESH entity inventory does not reconcile with the source DXF scan.");
       if (meta.source.declared_crs !== "EPSG:25831" || meta.source.units !== "metre") throw new Error("Source CRS or units metadata is not the expected verified value.");
       if (!(meta.geospatial.float32_error_bound_m < 0.001)) throw new Error("Float32 local-coordinate error bound exceeds 1 mm.");
       const posPath = path.resolve(meta.exported_geometry.buffers.positions.path);
@@ -89,14 +91,33 @@ function main() {
       if (sha256File(normPath) !== meta.exported_geometry.buffers.normals.sha256) throw new Error("Normal buffer SHA-256 mismatch.");
       if (sha256File(itemsPath) !== meta.exported_geometry.items_sha256) throw new Error("MESH item map SHA-256 mismatch.");
       const items = JSON.parse(fs.readFileSync(itemsPath, "utf8"));
-      const activeItems = items.filter(x => Number.isInteger(x.vertex_count) && Number.isInteger(x.start_vertex));
+      if (items.length !== meta.source_mesh.mesh_entity_count) throw new Error("Per-entity inventory does not include every original MESH entity.");
       let expectedStart = 0;
-      for (const item of activeItems) {
+      let itemFaces = 0;
+      let itemTriangles = 0;
+      let itemDegenerate = 0;
+      for (const item of items) {
+        if (!Number.isInteger(item.start_vertex) || !Number.isInteger(item.vertex_count) || item.vertex_count < 0) throw new Error("Invalid MESH entity buffer range.");
         if (item.start_vertex !== expectedStart) throw new Error("MESH entity vertex ranges are not contiguous.");
-        if (item.vertex_count % 3 !== 0) throw new Error("MESH entity range is not a whole number of triangles.");
+        if (item.vertex_count % 3 !== 0 || item.vertex_count !== item.triangle_count * 3) throw new Error("MESH entity range is not a whole number of source triangles.");
+        if (item.triangle_count + item.degenerate_count !== item.face_count) throw new Error("Source face accounting does not reconcile for MESH entity " + item.handle);
         expectedStart += item.vertex_count;
+        itemFaces += item.face_count;
+        itemTriangles += item.triangle_count;
+        itemDegenerate += item.degenerate_count;
       }
       if (expectedStart !== positions.length / 3) throw new Error("MESH entity ranges do not cover the position buffer.");
+      if (itemFaces !== meta.source_mesh.source_face_count) throw new Error("Per-entity source face count does not match original MESH inventory.");
+      if (itemTriangles !== meta.exported_geometry.triangle_count || itemTriangles !== positions.length / 9) throw new Error("Per-entity triangle count does not match Three.js position buffer.");
+      if (itemDegenerate !== meta.exported_geometry.degenerate_faces + meta.exported_geometry.degenerate_triangles) throw new Error("Per-entity degenerate face count does not reconcile.");
+      if (meta.source_mesh.source_face_count !== meta.exported_geometry.triangle_count + meta.exported_geometry.degenerate_faces) throw new Error("Source faces do not reconcile to emitted triangles plus omitted zero-area faces.");
+      if (meta.source_mesh.face_size_histogram["3"] !== meta.source_mesh.source_face_count) throw new Error("Source MESH contains non-triangle faces outside the validated triangle-only export path.");
+      if (meta.exported_geometry.invalid_entities !== 0 || meta.exported_geometry.degenerate_triangles !== 0 || meta.exported_geometry.nonplanar_faces !== 0 || meta.exported_geometry.fan_fallback_faces !== 0 || meta.exported_geometry.untriangulable_faces !== 0) throw new Error("Source geometry contains unresolved export exceptions.");
+      const zeroAreaDetails = meta.exported_geometry.degenerate_face_details || [];
+      if (zeroAreaDetails.length !== meta.exported_geometry.degenerate_faces) throw new Error("Zero-area source-face diagnostic inventory is incomplete.");
+      if (zeroAreaDetails.some(x => x.reason !== "ZERO_AREA_SOURCE_FACE" || x.max_area2_m2 > 1e-10)) throw new Error("At least one omitted source face is not proven zero-area.");
+      if (Object.entries(meta.source_mesh.subdivision_levels_histogram).some(([level, count]) => level !== "0" && count > 0)) throw new Error("MESH subdivision levels require exact subdivision-surface evaluation.");
+      if (entry.status === "MESH_BUFFERS_PREPARED_WITH_ZERO_AREA_FACES_OMITTED" && zeroAreaDetails.length === 0) throw new Error("Zero-area omission status has no documented omitted faces.");
 
       result.status = "THREEJS_MESH_VALID";
       result.vertex_count = positions.length / 3;
@@ -112,12 +133,15 @@ function main() {
       result.float32_error_bound_m = meta.geospatial.float32_error_bound_m;
       result.source_mesh_entities = meta.source_mesh.mesh_entity_count;
       result.source_faces = meta.source_mesh.source_face_count;
+      result.source_mesh_entities = meta.source_mesh.mesh_entity_count;
+      result.zero_area_source_faces_omitted = meta.exported_geometry.degenerate_faces;
+      result.zero_area_face_diagnostics = zeroAreaDetails;
       result.nonplanar_faces = meta.exported_geometry.nonplanar_faces;
       result.degenerate_triangles = meta.exported_geometry.degenerate_triangles;
       result.subdivision_levels_histogram = meta.source_mesh.subdivision_levels_histogram;
 
       entry.threejs_validation = result;
-      entry.status = "THREEJS_MESH_READY";
+      entry.status = meta.exported_geometry.degenerate_faces > 0 ? "THREEJS_MESH_READY_WITH_ZERO_AREA_FACES_OMITTED" : "THREEJS_MESH_READY";
       geometry.dispose();
       mesh.material.dispose();
     } catch (error) {
@@ -129,13 +153,15 @@ function main() {
     validation.buildings.push(result);
   }
 
-  const readyBuildings = (report.building_meshes || []).filter(x => x.status === "THREEJS_MESH_READY").length;
+  const readyBuildings = (report.building_meshes || []).filter(x => ["THREEJS_MESH_READY", "THREEJS_MESH_READY_WITH_ZERO_AREA_FACES_OMITTED"].includes(x.status)).length;
+  const zeroAreaFacesOmitted = (report.building_meshes || []).reduce((n, x) => n + (x.threejs_validation?.zero_area_source_faces_omitted || 0), 0);
   const readyLines = (report.topography_lines || []).filter(x => x.status === "THREEJS_LINES_READY").length;
   const bufferCount = (report.building_meshes || []).reduce((n, x) => n + Object.keys(x.buffers || {}).length, 0)
     + (report.topography_lines || []).reduce((n, x) => n + Object.keys(x.geometry?.buffers || {}).length, 0);
   report.summary = {
     building_packages_expected: 4,
     building_packages_threejs_mesh_ready: readyBuildings,
+    zero_area_source_faces_omitted: zeroAreaFacesOmitted,
     topography_dgn_expected: 10,
     topography_dgn_threejs_lines_ready: readyLines,
     total_buffers_written: bufferCount,
@@ -143,6 +169,8 @@ function main() {
     runtime_import: "NOT_PERFORMED",
   };
   report.status = readyBuildings === 4 && readyLines === 10 ? "COMPLETE" : "PARTIAL";
+  validation.summary = report.summary;
+  validation.status = report.status;
   fs.writeFileSync(REPORT_PATH, JSON.stringify(report, null, 2) + "\n");
   fs.writeFileSync(
     path.join(REPORT_DIR, "F21_THREEJS_BUFFER_VALIDATION.json"),
