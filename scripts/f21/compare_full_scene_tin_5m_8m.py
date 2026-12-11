@@ -284,5 +284,134 @@ for code in sorted(wanted):
 for tag,v in variants.items():
     report["variants"][tag]["source_coverage"]={"required_tile_count":v["source_coverage"]["required_tile_count"],"total_decoded_points":v["source_coverage"]["total_decoded_points"],"total_class_2_ground_points":v["source_coverage"]["total_class_2_ground_points"],"total_class_8_model_key_points":v["source_coverage"]["total_class_8_model_key_points"],"tiles":[{"tile":z["tile"],"sha256":z["sha256"],"decoded_point_count":z["decoded_point_count"]} for z in v["source_coverage"]["tiles"]]}
     report["variants"][tag]["per_barrio"]=v["per_barrio"]
-a.report.parent.mkdir(parents=True,exist_ok=True); a.report.write_text(json.dumps(report,indent=2,ensure_ascii=False)+"\n")
-print(json.dumps({"status":"COMPLETE","report":str(a.report),"comparison":report["comparison"]},indent=2))
+a.report.parent.mkdir(parents=True,exist_ok=True)
+a.report.write_text(json.dumps(report,indent=2,ensure_ascii=False)+"\n")
+
+def nfmt(value, digits=2):
+    if value is None: return "—"
+    if isinstance(value, (int, np.integer)): return f"{int(value):,}".replace(",", ".")
+    return f"{float(value):,.{digits}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+def bfmt(value):
+    value=float(value)
+    for unit in ("B","KiB","MiB","GiB","TiB"):
+        if value < 1024 or unit=="TiB": return f"{nfmt(value,2)} {unit}"
+        value /= 1024
+
+md=[
+"# Informe comparatiu de superfícies TIN: límit d'aresta de 5 m contra 8 m",
+"",
+"**Estat:** informe generat; no equival a acceptació geomètrica global.",
+"",
+"## Identitat i equivalència de les dades d'entrada",
+"",
+f"- Cel·les LiDAR originals: **{len(source5)}/12**, amb SHA-256 i recompte de punts coincidents entre les dues reconstruccions.",
+f"- Punts descodificats: **{nfmt(m5['source_coverage']['total_decoded_points'],0)}**.",
+f"- CRS: **EPSG:25831**; classes LiDAR utilitzades: **2 (Ground) i 8 (Model key points)**.",
+f"- Quadrícula de selecció: **2 m**; particions: **1.000 m**; halo: **10 m**.",
+f"- Única variable de reconstrucció: aresta màxima del triangle (**5 m** o **8 m**).",
+f"- Límits oficials: `custody/dm30/barris_geometria.original.json`, SHA-256 `{report['official_barrio_source']['source_file_sha256']}`.",
+"",
+"| Cel·la | Punts descodificats | SHA-256 original |",
+"|---|---:|---|",
+]
+for z in m5["source_coverage"]["tiles"]:
+    md.append(f"| {z['tile']} | {nfmt(z['decoded_point_count'],0)} | `{z['sha256']}` |")
+md += [
+"",
+"## Resultat global i cost de recursos",
+"",
+"| Indicador | 5 m | 8 m | Diferència 8 m − 5 m |",
+"|---|---:|---:|---:|",
+]
+for label,key,digits in [
+    ("Superfície TIN suportada (m²)","supported_triangle_area_m2",2),
+    ("Vèrtexs de malla, incloses duplicacions entre particions","mesh_vertices",0),
+    ("Triangles acceptats","triangles",0),
+    ("RSS màxim del procés", "peak_process_rss_kib",0),
+    ("Mida binària de la malla","mesh_binary_bytes",0),
+    ("Temps de reconstrucció (s)","build_seconds",1),
+]:
+    if key=="peak_process_rss_kib":
+        x=m5["memory_and_size"][key]; y=m8["memory_and_size"][key]; d=y-x
+        md.append(f"| {label} | {bfmt(x*1024)} | {bfmt(y*1024)} | {bfmt(d*1024)} |")
+    elif key=="mesh_binary_bytes":
+        x=m5["memory_and_size"][key]; y=m8["memory_and_size"][key]; d=y-x
+        md.append(f"| {label} | {bfmt(x)} | {bfmt(y)} | {bfmt(d)} |")
+    else:
+        x=m5[key]; y=m8[key]
+        md.append(f"| {label} | {nfmt(x,digits)} | {nfmt(y,digits)} | {nfmt(y-x,digits)} |")
+md += [
+"",
+"## Cobertura per barri",
+"",
+"La superfície i els percentatges següents es calculen sobre una màscara raster comuna de 2 m. La cobertura del polígon oficial i la cobertura del terreny obert són indicadors diferents. La intersecció no es presenta com una operació vectorial exacta.",
+"",
+"| Barri | Resolució | TIN dins polígon (m²) | Cobertura polígon oficial (%) | Cobertura terreny obert (%) |",
+"|---|---:|---:|---:|---:|",
+]
+for code in sorted(wanted):
+    name=variants["5m"]["per_barrio"][code]["name"]
+    for tag in ("5m","8m"):
+        q=variants[tag]["per_barrio"][code]
+        md.append(f"| {name} | {tag} | {nfmt(q['valid_tin_area_inside_barrio_m2'])} | {nfmt(q['tin_coverage_of_official_polygon_pct'])} | {nfmt(q['tin_coverage_of_open_ground_pct'])} |")
+md += [
+"",
+"## Buits, triangles descartats i solapament amb edificis",
+"",
+"| Barri | Resolució | Solapament TIN-edificis (m²) | Terreny obert sense TIN (m²) | % sense TIN | Components de buit | Buit més gran (m²) |",
+"|---|---:|---:|---:|---:|---:|---:|",
+]
+for code in sorted(wanted):
+    name=variants["5m"]["per_barrio"][code]["name"]
+    for tag in ("5m","8m"):
+        q=variants[tag]["per_barrio"][code]
+        md.append(f"| {name} | {tag} | {nfmt(q['tin_building_overlap_m2'])} | {nfmt(q['uncovered_open_ground_m2'])} | {nfmt(q['uncovered_open_ground_pct'])} | {nfmt(q['uncovered_gap_components_8_connected'],0)} | {nfmt(q['largest_uncovered_gap_component_m2'])} |")
+md += [
+"",
+"### Filtre d'arestes per reconstrucció",
+"",
+"| Mètrica | 5 m | 8 m | Diferència 8 m − 5 m |",
+"|---|---:|---:|---:|",
+]
+for key,label in [
+    ("candidate_triangles_in_core","Triangles candidats assignats a nucli"),
+    ("discarded_max_edge","Triangles descartats per superar l'aresta màxima"),
+    ("discarded_max_edge_area_m2","Àrea planimètrica dels triangles descartats per aresta (m²)"),
+    ("max_discarded_edge_length_m","Aresta màxima observada entre triangles descartats (m)"),
+    ("discarded_area","Triangles descartats pel filtre d'àrea mínima"),
+    ("accepted_triangles","Triangles acceptats"),
+]:
+    x=m5["triangulation_rejections"][key]; y=m8["triangulation_rejections"][key]
+    md.append(f"| {label} | {nfmt(x)} | {nfmt(y)} | {nfmt(y-x)} |")
+md += [
+"",
+"Els triangles del halo que no pertanyen al nucli de la partició es comptabilitzen separadament i no es confonen amb triangles descartats per qualitat.",
+"",
+"## Continuïtat entre particions d'1 km",
+"",
+"Es comparen els perfils d'altura dels triangles que intersecten cada límit compartit. Els trams coberts per una sola partició són propietat geomètrica normal quan un triangle travessa el límit; només es consideren buits els trams sense cobertura de cap de les dues malles. Tolerància vertical de comparació: **2 cm**.",
+"",
+"| Resolució | Límit | Estat | Tram comparat (m) | Tram sense cobertura (m) | Diferència Z màxima (m) |",
+"|---|---|---|---:|---:|---:|",
+]
+for tag in ("5m","8m"):
+    for seam_item in variants[tag]["partition_seam_continuity"]:
+        q=seam_item["profile"]
+        label=f"{seam_item['orientation']} {seam_item['coordinate_epsg25831']:.0f} · {seam_item['tile_a']} / {seam_item['tile_b']}"
+        md.append(f"| {tag} | {label} | {q['status']} | {nfmt(q['compared_length_m'])} | {nfmt(q['uncovered_length_m'])} | {nfmt(q['max_absolute_height_difference_m'])} |")
+md += [
+"",
+"## Limitacions i interpretació",
+"",
+"- Les àrees per barri són estimacions rasteritzades a 2 m sobre el mateix grid; no són interseccions vectorials exactes.",
+"- Les petjades d'edifici s'obtenen projectant en XY totes les cares no degenerades dels quatre paquets 3D municipals. El solapament TIN-edifici és planimètric.",
+"- Els buits són cel·les de terreny obert dins del polígon oficial sense cobertura de triangles acceptats; es lliuren també el nombre de components i la seva àrea màxima.",
+"- La continuïtat entre particions es comprova sobre els perfils de secció als límits de partició; els trams sense cobertura i les diferències verticals es reporten explícitament.",
+"- La comparació no tria automàticament 5 m o 8 m. La resolució definitiva depèn de cobertura, buits, solapaments, continuïtat i cost de memòria.",
+"- Aquesta validació no modifica `main`, no publica cap versió i no declara tancada la validació global.",
+"",
+]
+md_path=a.report.with_suffix(".md")
+md_path.write_text("\n".join(md)+"\n")
+print(json.dumps({"status":"COMPLETE","report_json":str(a.report),"report_markdown":str(md_path),"comparison":report["comparison"]},indent=2))
