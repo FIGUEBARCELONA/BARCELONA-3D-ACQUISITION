@@ -1,0 +1,240 @@
+name: F21 ICGC orthophoto pilot acquisition
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-icgc-ortho-pilot-wms.yml"
+permissions:
+  contents: read
+jobs:
+  acquire-ortho:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned raster processing dependencies
+        run: python -m pip install --no-cache-dir requests==2.32.3 Pillow==11.0.0 rasterio==1.4.3 numpy==2.1.3
+
+      - name: Retrieve authentic 10cm ICGC orthophoto tiles for the exact pilot bbox
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          mkdir -p output/F21_ORTHOPHOTO_PILOT/tiles
+          python - <<'PY'
+          from pathlib import Path
+          from concurrent.futures import ThreadPoolExecutor, as_completed
+          from urllib.parse import urlencode
+          from xml.etree import ElementTree as ET
+          from PIL import Image
+          import hashlib, json, math, time, io, sys
+          import numpy as np
+          import requests
+          import rasterio
+          from rasterio.transform import from_origin
+          from rasterio.windows import Window
+          from rasterio.enums import Resampling
+
+          endpoint="https://geoserveis.icgc.cat/servei/catalunya/orto-local/wms"
+          layer="orto-local-rgb-vigents"
+          xmin,ymin,xmax,ymax=429589.59657332767,4580784.473179082,430477.97575666854,4581852.874554151
+          pixel=0.1
+          sxmin=math.floor(xmin/pixel)*pixel
+          symin=math.floor(ymin/pixel)*pixel
+          sxmax=math.ceil(xmax/pixel)*pixel
+          symax=math.ceil(ymax/pixel)*pixel
+          width=int(round((sxmax-sxmin)/pixel))
+          height=int(round((symax-symin)/pixel))
+          out=Path("output/F21_ORTHOPHOTO_PILOT")
+          tiles_dir=out/"tiles"
+          session=requests.Session()
+          headers={"User-Agent":"F21-Barcelona-3D-source-acquisition/1.0","Accept":"image/png,application/xml,text/xml"}
+
+          cap=session.get(endpoint,params={"service":"WMS","request":"GetCapabilities","version":"1.1.1"},headers=headers,timeout=(20,120))
+          cap.raise_for_status()
+          (out/"orto-local-wms-capabilities.xml").write_bytes(cap.content)
+          root=ET.fromstring(cap.content)
+          names=[n.text for n in root.iter() if n.tag.endswith("Name") and n.text]
+          if layer not in names:
+              raise SystemExit(f"Official WMS layer {layer} not found in capabilities.")
+          def find_text(suffix):
+              for e in root.iter():
+                  if e.tag.endswith(suffix) and e.text:
+                      try: return int(e.text)
+                      except ValueError: pass
+              return None
+          max_width=find_text("MaxWidth")
+          max_height=find_text("MaxHeight")
+          tile_size=min(2048,max_width or 2048,max_height or 2048)
+          if tile_size<256:
+              raise SystemExit(f"ICGC WMS maximum dimensions are unexpectedly small: {max_width}x{max_height}")
+
+          def grid_for(size):
+              cols=math.ceil(width/size)
+              rows=math.ceil(height/size)
+              jobs=[]
+              for row in range(rows):
+                  py0=row*size
+                  py1=min((row+1)*size,height)
+                  for col in range(cols):
+                      px0=col*size
+                      px1=min((col+1)*size,width)
+                      bx0=sxmin+px0*pixel
+                      bx1=sxmin+px1*pixel
+                      by1=symax-py0*pixel
+                      by0=symax-py1*pixel
+                      jobs.append({
+                        "row":row,"col":col,"px0":px0,"py0":py0,
+                        "width":px1-px0,"height":py1-py0,
+                        "bbox":[bx0,by0,bx1,by1]
+                      })
+              return jobs
+
+          def fetch_tile(job,size):
+              params={
+                "service":"WMS","request":"GetMap","version":"1.1.1",
+                "layers":layer,"styles":"","format":"image/png","transparent":"false",
+                "srs":"EPSG:25831",
+                "bbox":",".join(f"{v:.3f}" for v in job["bbox"]),
+                "width":job["width"],"height":job["height"]
+              }
+              last=None
+              for attempt in range(3):
+                  try:
+                      response=session.get(endpoint,params=params,headers=headers,timeout=(20,180))
+                      if response.status_code!=200:
+                          raise RuntimeError(f"HTTP {response.status_code}: {response.text[:500]}")
+                      if not response.content.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+                          raise RuntimeError(f"Non-PNG WMS response: {response.headers.get('Content-Type')} {response.text[:500]}")
+                      image=Image.open(io.BytesIO(response.content))
+                      if image.size!=(job["width"],job["height"]):
+                          raise RuntimeError(f"Tile dimensions {image.size} != {(job['width'],job['height'])}")
+                      name=f"tile_r{job['row']:02d}_c{job['col']:02d}.png"
+                      path=tiles_dir/name
+                      path.write_bytes(response.content)
+                      return {**job,"file":name,"bytes":len(response.content),"sha256":hashlib.sha256(response.content).hexdigest(),"content_type":response.headers.get("Content-Type")}
+                  except Exception as exc:
+                      last=repr(exc)
+                      time.sleep(2**attempt)
+              raise RuntimeError(f"Tile r{job['row']} c{job['col']} failed after retries: {last}")
+
+          jobs=grid_for(tile_size)
+          # Verify the first request before launching the full tile set; reduce tile size only if the service rejects it.
+          first=jobs[0]
+          try:
+              first_result=fetch_tile(first,tile_size)
+          except Exception:
+              if tile_size<=256: raise
+              tile_size=max(256,tile_size//2)
+              jobs=grid_for(tile_size)
+              first=jobs[0]
+              first_result=fetch_tile(first,tile_size)
+          results=[first_result]
+          remaining=[j for j in jobs if not (j["row"]==first["row"] and j["col"]==first["col"])]
+          with ThreadPoolExecutor(max_workers=4) as pool:
+              futures=[pool.submit(fetch_tile,j,tile_size) for j in remaining]
+              for future in as_completed(futures):
+                  results.append(future.result())
+          results.sort(key=lambda x:(x["row"],x["col"]))
+
+          mosaic=Image.new("RGB",(width,height))
+          for item in results:
+              image=Image.open(tiles_dir/item["file"]).convert("RGB")
+              mosaic.paste(image,(item["px0"],item["py0"]))
+          mosaic_path=out/"orthophoto_pilot_10cm.png"
+          mosaic.save(mosaic_path,optimize=True)
+          arr=np.asarray(mosaic)
+          channel_std=[float(x) for x in arr.reshape(-1,3).std(axis=0)]
+          if min(channel_std)<2.0:
+              raise SystemExit(f"Orthophoto mosaic appears blank or uniform: channel std {channel_std}")
+
+          tif_path=out/"orthophoto_pilot_10cm_georef.tif"
+          profile={
+            "driver":"GTiff","width":width,"height":height,"count":3,"dtype":"uint8",
+            "crs":"EPSG:25831","transform":from_origin(sxmin,symax,pixel,pixel),
+            "tiled":True,"blockxsize":512,"blockysize":512,
+            "compress":"DEFLATE","predictor":2,"interleave":"pixel"
+          }
+          with rasterio.open(tif_path,"w",**profile) as dst:
+              for y in range(0,height,512):
+                  y1=min(y+512,height)
+                  strip=np.asarray(mosaic.crop((0,y,width,y1)),dtype=np.uint8)
+                  dst.write(np.moveaxis(strip,2,0),window=Window(0,y,width,y1-y))
+              dst.build_overviews([2,4,8,16],Resampling.average)
+              dst.update_tags(
+                source="ICGC Ortofoto Local WMS",
+                layer=layer,
+                source_service=endpoint,
+                source_crs="EPSG:25831",
+                pixel_size_m="0.1",
+                source_bbox=",".join(str(v) for v in (sxmin,symin,sxmax,symax)),
+                note="Lossless RGB mosaic assembled from official WMS GetMap responses; not represented as a raw source COG."
+              )
+          with rasterio.open(tif_path) as ds:
+              raster_check={
+                "width":ds.width,"height":ds.height,"count":ds.count,
+                "dtypes":ds.dtypes,"crs":str(ds.crs),
+                "transform":list(ds.transform)[:6],
+                "bounds":[ds.bounds.left,ds.bounds.bottom,ds.bounds.right,ds.bounds.top],
+                "overviews":ds.overviews(1)
+              }
+          def sha(path):
+              h=hashlib.sha256()
+              with path.open("rb") as f:
+                  for block in iter(lambda:f.read(8*1024*1024),b""): h.update(block)
+              return h.hexdigest()
+          manifest={
+            "status":"COMPLETE",
+            "source":"ICGC Ortofoto Local WMS",
+            "service":endpoint,
+            "layer":layer,
+            "format":"image/png RGB, lossless WMS render",
+            "crs":"EPSG:25831",
+            "nominal_pixel_size_m":pixel,
+            "pilot_bbox_exact":{"xmin":xmin,"ymin":ymin,"xmax":xmax,"ymax":ymax},
+            "mosaic_bbox_snapped_0_1m":{"xmin":sxmin,"ymin":symin,"xmax":sxmax,"ymax":symax},
+            "mosaic_dimensions_pixels":{"width":width,"height":height},
+            "wms_max_dimensions":{"width":max_width,"height":max_height},
+            "tile_size_pixels":tile_size,
+            "tile_count":len(results),
+            "tiles":results,
+            "mosaic_channel_standard_deviation":channel_std,
+            "geotiff_validation":raster_check,
+            "files":{
+              mosaic_path.name:{"bytes":mosaic_path.stat().st_size,"sha256":sha(mosaic_path)},
+              tif_path.name:{"bytes":tif_path.stat().st_size,"sha256":sha(tif_path)}
+            },
+            "provenance_note":"The WMS returns rendered RGB imagery. The GeoTIFF is a georeferenced mosaic of those original service responses, not a claim that the source is a downloadable raw COG."
+          }
+          (out/"F21_ORTHOPHOTO_PILOT_MANIFEST.json").write_text(json.dumps(manifest,indent=2,ensure_ascii=False)+"\n")
+          print("F21_ORTHOPHOTO_RESULT",json.dumps({
+            "status":manifest["status"],"dimensions":[width,height],"tile_size":tile_size,
+            "tile_count":len(results),"pixel_size_m":pixel,"channel_std":channel_std,
+            "png_bytes":mosaic_path.stat().st_size,"geotiff_bytes":tif_path.stat().st_size,
+            "geotiff":raster_check
+          },ensure_ascii=False))
+          PY
+
+      - name: Upload original WMS tiles and georeferenced pilot orthophoto
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ORTHOPHOTO-PILOT-ICGC-WMS-10CM
+          path: output/F21_ORTHOPHOTO_PILOT/
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
+
+      - name: Upload orthophoto acquisition diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ORTHOPHOTO-PILOT-ACQUISITION-REPORT
+          path: output/F21_ORTHOPHOTO_PILOT/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
