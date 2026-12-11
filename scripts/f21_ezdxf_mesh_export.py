@@ -155,9 +155,13 @@ def main():
 
             positions = array.array("f")
             normals = array.array("f")
+            precision_positions = array.array("f")
+            precision_normals = array.array("f")
+            precision_items = []
             items = []
             face_size_histogram = collections.Counter()
             total_triangles = 0
+            precision_triangle_count = 0
             degenerate_triangles = 0
             degenerate_faces = 0
             degenerate_face_details = []
@@ -183,7 +187,11 @@ def main():
                     entity_max_local_abs = 0.0
                     builder = MeshBuilder.from_mesh(entity)
                     start_vertex = len(positions) // 3
+                    precision_start_vertex = len(precision_positions) // 3
                     entity_triangles = 0
+                    entity_regular_triangles = 0
+                    entity_precision_triangles = 0
+                    entity_max_precision_local_abs = 0.0
                     entity_faces = 0
                     entity_degenerate = 0
                     entity_nonplanar = 0
@@ -233,26 +241,98 @@ def main():
                                 "reason": reason,
                             })
                             continue
-                        for tri in triangles:
+                        for triangle_index, tri in enumerate(triangles):
                             a, b, c = (as_vec3(p) for p in tri)
                             cross = (b - a).cross(c - a)
                             area2 = cross.magnitude
                             if area2 <= DEGENERATE_AREA2_EPSILON:
                                 degenerate_triangles += 1
                                 entity_degenerate += 1
+                                degenerate_face_details.append({
+                                    "entity_index": entity_index,
+                                    "handle": entity.dxf.get("handle"),
+                                    "face_index": face_index,
+                                    "triangle_index_in_face": triangle_index,
+                                    "layer": entity.dxf.get("layer", "0"),
+                                    "vertex_count": 3,
+                                    "vertices_wcs": [[float(p.x), float(p.y), float(p.z)] for p in (a, b, c)],
+                                    "max_area2_m2": area2,
+                                    "reason": "ZERO_AREA_SOURCE_TRIANGLE",
+                                })
                                 continue
                             if poly_normal is not None and cross.dot(poly_normal) < 0:
                                 b, c = c, b
                                 cross = -cross
                             normal = cross.normalize()
+
+                            triangle_local_values = []
+                            triangle_local_abs = 0.0
                             for p in (a, b, c):
                                 lx, ly, lz = float(p.x) - entity_origin[0], float(p.y) - entity_origin[1], float(p.z) - entity_origin[2]
-                                entity_max_local_abs = max(entity_max_local_abs, abs(lx), abs(ly), abs(lz))
-                                positions.extend((lx, ly, lz))
-                                normals.extend((normal.x, normal.y, normal.z))
+                                triangle_local_abs = max(triangle_local_abs, abs(lx), abs(ly), abs(lz))
+                                triangle_local_values.extend((lx, ly, lz))
+
+                            regular_start = len(positions)
+                            positions.extend(triangle_local_values)
+                            normals.extend((normal.x, normal.y, normal.z) * 3)
+                            fa = Vec3(*positions[regular_start:regular_start + 3])
+                            fb = Vec3(*positions[regular_start + 3:regular_start + 6])
+                            fc = Vec3(*positions[regular_start + 6:regular_start + 9])
+                            float32_cross = (fb - fa).cross(fc - fa)
+                            float32_area2 = float32_cross.magnitude
+                            float32_alignment = float32_cross.dot(normal) / float32_area2 if float32_area2 > DEGENERATE_AREA2_EPSILON else -1.0
+
+                            if float32_area2 <= DEGENERATE_AREA2_EPSILON or float32_alignment < 0.999:
+                                del positions[regular_start:]
+                                del normals[regular_start:]
+
+                                edge = b - a
+                                edge_length = edge.magnitude
+                                if edge_length <= DEGENERATE_AREA2_EPSILON:
+                                    raise RuntimeError("Cannot construct precision frame for a zero-length triangle edge.")
+                                x_axis = edge.normalize()
+                                y_axis = normal.cross(x_axis).normalize()
+                                delta = c - a
+                                local_c = (delta.dot(x_axis), delta.dot(y_axis), delta.dot(normal))
+                                local_values = array.array("f", (0.0, 0.0, 0.0, edge_length, 0.0, 0.0, *local_c))
+                                qa = Vec3(*local_values[0:3])
+                                qb = Vec3(*local_values[3:6])
+                                qc = Vec3(*local_values[6:9])
+                                local_cross = (qb - qa).cross(qc - qa)
+                                local_area2 = local_cross.magnitude
+                                if local_area2 <= DEGENERATE_AREA2_EPSILON or local_cross.z / local_area2 < 0.999:
+                                    raise RuntimeError("Per-triangle local basis cannot preserve a source triangle in Float32.")
+
+                                precision_vertex_start = len(precision_positions) // 3
+                                precision_positions.extend(local_values)
+                                precision_normals.extend((0.0, 0.0, 1.0) * 3)
+                                precision_local_abs = max(abs(v) for v in local_values)
+                                entity_max_precision_local_abs = max(entity_max_precision_local_abs, precision_local_abs)
+                                precision_items.append({
+                                    "source_entity_index": entity_index,
+                                    "handle": entity.dxf.get("handle"),
+                                    "face_index": face_index,
+                                    "triangle_index_in_face": triangle_index,
+                                    "origin_float64": [float(a.x), float(a.y), float(a.z)],
+                                    "basis_columns_float64": [
+                                        float(x_axis.x), float(x_axis.y), float(x_axis.z),
+                                        float(y_axis.x), float(y_axis.y), float(y_axis.z),
+                                        float(normal.x), float(normal.y), float(normal.z),
+                                    ],
+                                    "start_vertex": precision_vertex_start,
+                                    "vertex_count": 3,
+                                    "float32_error_bound_m": precision_local_abs * (2 ** -23),
+                                    "source_world_vertices": [[float(p.x), float(p.y), float(p.z)] for p in (a, b, c)],
+                                })
+                                precision_triangle_count += 1
+                                entity_precision_triangles += 1
+                            else:
+                                entity_max_local_abs = max(entity_max_local_abs, triangle_local_abs)
+                                entity_regular_triangles += 1
                             entity_triangles += 1
                     end_vertex = len(positions) // 3
-                    max_local_abs = max(max_local_abs, entity_max_local_abs)
+                    precision_end_vertex = len(precision_positions) // 3
+                    max_local_abs = max(max_local_abs, entity_max_local_abs, entity_max_precision_local_abs)
                     items.append({
                             "source_entity_index": entity_index,
                             "handle": entity.dxf.get("handle"),
@@ -262,9 +342,14 @@ def main():
                             "subdivision_levels": int(entity.dxf.get("subdivision_levels", 0) or 0),
                             "start_vertex": start_vertex,
                             "vertex_count": end_vertex - start_vertex,
+                            "regular_triangle_count": entity_regular_triangles,
+                            "precision_start_vertex": precision_start_vertex,
+                            "precision_vertex_count": precision_end_vertex - precision_start_vertex,
+                            "precision_triangle_count": entity_precision_triangles,
                             "origin_float64": entity_origin,
                             "source_world_bounds": {"min": entity_bounds_min, "max": entity_bounds_max},
                             "float32_error_bound_m": entity_max_local_abs * (2 ** -23),
+                            "precision_float32_error_bound_m": entity_max_precision_local_abs * (2 ** -23),
                             "triangle_count": entity_triangles,
                             "face_count": entity_faces,
                             "degenerate_count": entity_degenerate,
@@ -279,6 +364,10 @@ def main():
                         "handle": entity.dxf.get("handle"),
                         "start_vertex": len(positions) // 3,
                         "vertex_count": 0,
+                        "regular_triangle_count": 0,
+                        "precision_start_vertex": len(precision_positions) // 3,
+                        "precision_vertex_count": 0,
+                        "precision_triangle_count": 0,
                         "triangle_count": 0,
                         "face_count": 0,
                         "degenerate_count": 0,
@@ -287,7 +376,7 @@ def main():
                         "error": repr(exc),
                     })
 
-            if total_triangles == 0 or len(positions) == 0:
+            if total_triangles == 0 or (len(positions) == 0 and len(precision_positions) == 0):
                 raise RuntimeError("No valid triangles were emitted from the source MESH faces.")
             if len(positions) != len(normals):
                 raise RuntimeError("Position and normal buffer lengths differ.")
@@ -296,9 +385,15 @@ def main():
 
             position_file = out_dir / "positions.f32"
             normal_file = out_dir / "normals.f32"
+            precision_position_file = out_dir / "precision_positions.f32"
+            precision_normal_file = out_dir / "precision_normals.f32"
+            precision_items_path = out_dir / "precision_items.json"
+            precision_items_path.write_text(json.dumps(precision_items, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
             buffers = {
                 "positions": write_array(position_file, positions),
                 "normals": write_array(normal_file, normals),
+                "precision_positions": write_array(precision_position_file, precision_positions),
+                "precision_normals": write_array(precision_normal_file, precision_normals),
             }
             meta = {
                 "project": "Barcelona 3D — F21 pilot",
@@ -327,7 +422,7 @@ def main():
                         "min": [xmin - origin[0], ymin - origin[1], zmin - origin[2]],
                         "max": [xmax - origin[0], ymax - origin[1], zmax - origin[2]],
                     },
-                    "local_coordinate_mode": "PER_MESH_ENTITY_ORIGIN",
+                    "local_coordinate_mode": "PER_MESH_ENTITY_ORIGIN_WITH_PER_TRIANGLE_BASIS_EXCEPTIONS",
                     "float32_error_bound_m": max_local_abs * (2 ** -23),
                 },
                 "source_mesh": {
@@ -339,9 +434,12 @@ def main():
                     "subdivision_levels_histogram": dict(sorted(subdivision_histogram.items())),
                 },
                 "exported_geometry": {
-                    "vertex_count": len(positions) // 3,
+                    "vertex_count": (len(positions) + len(precision_positions)) // 3,
+                    "regular_vertex_count": len(positions) // 3,
+                    "precision_vertex_count": len(precision_positions) // 3,
                     "triangle_count": total_triangles,
-                    "coordinate_mode": "PER_MESH_ENTITY_ORIGIN; each mesh_items entry carries its own WCS translation",
+                    "precision_triangle_count": precision_triangle_count,
+                    "coordinate_mode": "PER_MESH_ENTITY_ORIGIN; numerically thin triangles use a per-triangle orthonormal local basis",
                     "degenerate_triangles": degenerate_triangles,
                     "degenerate_faces": degenerate_faces,
                     "degenerate_face_details": degenerate_face_details,
@@ -352,6 +450,8 @@ def main():
                     "invalid_entities": invalid_entities,
                     "buffers": buffers,
                     "items_path": (out_dir / "mesh_items.json").as_posix(),
+                    "precision_items_path": precision_items_path.as_posix(),
+                    "precision_items_sha256": sha256_file(precision_items_path),
                 },
             }
             items_path = out_dir / "mesh_items.json"
@@ -361,7 +461,7 @@ def main():
             meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             status = "MESH_BUFFERS_PREPARED"
             zero_area_faces_only = (
-                degenerate_faces == len(degenerate_face_details)
+                degenerate_faces + degenerate_triangles == len(degenerate_face_details)
                 and all(x.get("max_area2_m2", 0.0) <= DEGENERATE_AREA2_EPSILON for x in degenerate_face_details)
             )
             if subdivision_histogram.get(0, 0) != len(entities):
@@ -378,7 +478,10 @@ def main():
                 "source_vertex_count": total_source_vertices,
                 "source_face_count": total_source_faces,
                 "triangle_count": total_triangles,
-                "vertex_count": len(positions) // 3,
+                "vertex_count": (len(positions) + len(precision_positions)) // 3,
+                "regular_vertex_count": len(positions) // 3,
+                "precision_vertex_count": len(precision_positions) // 3,
+                "precision_triangle_count": precision_triangle_count,
                 "degenerate_triangles": degenerate_triangles,
                 "degenerate_faces": degenerate_faces,
                 "zero_area_faces_omitted": sum(1 for x in degenerate_face_details if x.get("max_area2_m2", 0.0) <= DEGENERATE_AREA2_EPSILON),
@@ -394,6 +497,7 @@ def main():
                 "float32_error_bound_m": meta["geospatial"]["float32_error_bound_m"],
                 "buffers": buffers,
                 "items_path": items_path.as_posix(),
+                "precision_items_path": precision_items_path.as_posix(),
                 "meta_path": meta_path.as_posix(),
             })
         except Exception as exc:
@@ -421,6 +525,7 @@ def main():
         "building_packages_expected": 4,
         "building_packages_buffers_prepared": ready,
         "zero_area_source_faces_omitted": zero_area_faces_omitted,
+        "precision_triangles_rebased": sum(x.get("precision_triangle_count", 0) for x in report["building_meshes"]),
         "topography_dgn_expected": 10,
         "topography_dgn_threejs_lines_ready": lines_ready,
         "total_buffers_written": sum(
