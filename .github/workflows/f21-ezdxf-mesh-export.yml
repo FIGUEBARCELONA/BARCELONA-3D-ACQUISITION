@@ -102,6 +102,8 @@ jobs:
           test -s dist/index.html
           test -s dist/data/F21_THREEJS_GEOMETRY/building_3d_01/positions.f32
           test -s dist/data/F21_THREEJS_GEOMETRY/building_3d_01/mesh_items.json
+          test -s dist/data/F21_THREEJS_GEOMETRY/building_3d_01/precision_positions.f32
+          test -s dist/data/F21_THREEJS_GEOMETRY/building_3d_01/precision_items.json
           test -s dist/reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json
           node -e "const fs=require('fs');const p='dist/reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json';const r=JSON.parse(fs.readFileSync(p,'utf8'));if(r.status!=='COMPLETE'||r.summary.building_packages_threejs_mesh_ready!==4)process.exit(1);console.log(JSON.stringify(r.summary,null,2));"
 
