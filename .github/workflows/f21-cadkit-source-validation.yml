@@ -27,7 +27,7 @@ jobs:
           repository: ${{ github.repository }}
           path: sources
       - name: Download pinned parser wheel
-        run: python -m pip download --disable-pip-version-check --only-binary=:all: --no-deps pycadkit==0.5.8 --dest wheelhouse
+        run: "python -m pip download --disable-pip-version-check --only-binary=:all: --no-deps pycadkit==0.5.8 --dest wheelhouse"
       - name: Verify parser wheel provenance digest
         run: |
           python -c "import hashlib,pathlib; p=next(pathlib.Path('wheelhouse').glob('pycadkit-0.5.8-*.whl')); h=hashlib.sha256(p.read_bytes()).hexdigest(); print(p.name,h); assert h == '80d54c5ec5e72a7eeee78151501966eda0d4588015ae9aa98a191dfcdf006adb'"
