@@ -24,7 +24,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/449580898/runs?branch=${GITHUB_REF_NAME}&status=success&per_page=20" --jq '.workflow_runs | map(select(.conclusion == "success")) | .[0].id')"
+          run_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/449580898/runs?branch=${GITHUB_REF_NAME}&status=completed&per_page=50" --jq '.workflow_runs | map(select(.conclusion == "success")) | .[0].id')"
           if [ -z "$run_id" ] || [ "$run_id" = "null" ]; then
             echo "No successful F21 geometry export is available for this branch."
             exit 1
