@@ -317,6 +317,7 @@ for tag,v in variants.items():
         "pass_count":sum(x["profile"]["status"]=="PASS" for x in checks),
         "warning_count":sum(x["profile"]["status"]=="WARNING" for x in checks),
         "not_assessed_count":sum(x["profile"]["status"]=="NOT_ASSESSED" for x in checks),
+        "not_applicable_count":sum(x["profile"]["status"]=="NOT_APPLICABLE" for x in checks),
         "open_ground_expected_length_m":sum(x["profile"]["open_ground_expected_length_m"] for x in checks),
         "open_ground_profile_coverage_pct":100*sum(x["profile"]["compared_length_m"]+x["profile"]["left_only_length_m"]+x["profile"]["right_only_length_m"] for x in checks)/max(sum(x["profile"]["open_ground_expected_length_m"] for x in checks),1e-9),
         "max_absolute_height_difference_m":max((x["profile"]["max_absolute_height_difference_m"] or 0) for x in checks) if checks else None,
