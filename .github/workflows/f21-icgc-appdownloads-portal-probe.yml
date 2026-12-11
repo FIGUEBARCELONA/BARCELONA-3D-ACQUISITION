@@ -28,7 +28,7 @@ jobs:
           set -euo pipefail
           mkdir -p output/F21_ICGC_APPDOWNLOADS_PROBE
           cat > /tmp/probe.cjs <<'JS'
-          const { chromium } = require("playwright");
+          const { chromium } = require(process.cwd() + "/node_modules/playwright");
           (async () => {
             const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
             const page = await browser.newPage({ viewport: { width: 1440, height: 1100 }, acceptDownloads: true });
