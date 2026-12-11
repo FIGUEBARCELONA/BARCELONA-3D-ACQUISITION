@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Build a source-backed, full-extent LiDAR terrain mesh for the F21 Three.js viewer.
 
-Every terrain vertex is an actual ICGC class-2 return. The script selects the
-nearest real return to each 2 m XY grid-cell centre, triangulates the selected
-points with per-kilometre Delaunay partitions, and rejects triangles whose
-longest edge exceeds 5 m. It never creates or interpolates vertices.
+Every terrain vertex is an actual ICGC class-2 ground return or class-8 model
+key point. These are the two LiDAR classes required by ICGC for the 2021-2023
+DTM. The script selects the nearest real return to each 2 m XY grid-cell centre,
+triangulates the selected points with per-kilometre Delaunay partitions, and
+rejects triangles whose longest edge exceeds 5 m. It never creates or
+interpolates vertices.
 """
 from __future__ import annotations
 
@@ -329,7 +331,9 @@ def main() -> None:
     best_valid = np.zeros(grid_shape, dtype=bool)
 
     total_points = 0
-    total_ground = 0
+    total_class_2_ground = 0
+    total_class_8_keypoints = 0
+    total_terrain_source_points = 0
     sample_positions = []
     sample_rgb = []
     sample_classes = []
@@ -345,7 +349,8 @@ def main() -> None:
             raise SystemExit(f"Original LAZ SHA-256 mismatch for tile {tile_id}.")
 
         tile_points = 0
-        tile_ground = 0
+        tile_class_2_ground = 0
+        tile_class_8_keypoints = 0
         point_offset = 0
         with laspy.open(path) as reader:
             header = reader.header
@@ -390,29 +395,36 @@ def main() -> None:
                     sample_rgb.append(rgb)
                     sample_classes.append(classes[sample_mask])
 
-                ground_mask = classes == 2
-                tile_ground += int(np.count_nonzero(ground_mask))
-                if np.any(ground_mask):
+                class_2_mask = classes == 2
+                class_8_mask = classes == 8
+                tile_class_2_ground += int(np.count_nonzero(class_2_mask))
+                tile_class_8_keypoints += int(np.count_nonzero(class_8_mask))
+                terrain_mask = class_2_mask | class_8_mask
+                if np.any(terrain_mask):
                     update_grid(
                         best_distance, best_xyz, best_valid, grid_width,
                         grid_x0, grid_y0, args.cell_size_m, scene,
-                        x[ground_mask], y[ground_mask], z[ground_mask],
+                        x[terrain_mask], y[terrain_mask], z[terrain_mask],
                     )
                 point_offset += n
 
         if tile_points != int(record["decoded_point_count"]):
             raise SystemExit(f"Decoded point count mismatch for tile {tile_id}.")
-        if tile_ground != int(record["ground_class_2_count"]):
+        if tile_class_2_ground != int(record["ground_class_2_count"]):
             raise SystemExit(f"Ground class-2 count mismatch for tile {tile_id}.")
         total_points += tile_points
-        total_ground += tile_ground
+        total_class_2_ground += tile_class_2_ground
+        total_class_8_keypoints += tile_class_8_keypoints
+        total_terrain_source_points += tile_class_2_ground + tile_class_8_keypoints
         input_records.append({
             "tile": tile_id,
             "filename": path.name,
             "file_bytes": path.stat().st_size,
             "sha256": digest,
             "decoded_point_count": tile_points,
-            "ground_class_2_count": tile_ground,
+            "ground_class_2_count": tile_class_2_ground,
+            "model_keypoints_class_8_count": tile_class_8_keypoints,
+            "terrain_class_2_and_8_count": tile_class_2_ground + tile_class_8_keypoints,
             "crs": "EPSG:25831",
             "las_version": "1.4",
             "point_format": 8,
@@ -420,14 +432,20 @@ def main() -> None:
         print(json.dumps({
             "verified_laz_tile": tile_id,
             "points": tile_points,
-            "ground_class_2": tile_ground,
+            "ground_class_2": tile_class_2_ground,
+            "model_keypoints_class_8": tile_class_8_keypoints,
+            "terrain_class_2_and_8": tile_class_2_ground + tile_class_8_keypoints,
             "sha256": digest,
         }))
 
     if total_points != int(coverage["total_decoded_points"]):
         raise SystemExit("Combined decoded point count does not match the twelve-cell manifest.")
-    if total_ground != int(coverage["total_class_2_ground_points"]):
+    if total_class_2_ground != int(coverage["total_class_2_ground_points"]):
         raise SystemExit("Combined class-2 ground count does not match the twelve-cell manifest.")
+    if total_class_8_keypoints <= 0:
+        raise SystemExit("The twelve original LAZ cells contain no class-8 model key points; the ICGC DTM source classes are incomplete.")
+    if total_terrain_source_points != total_class_2_ground + total_class_8_keypoints:
+        raise SystemExit("Combined class-2 and class-8 terrain source count is inconsistent.")
 
     valid_cells = int(np.count_nonzero(best_valid))
     if valid_cells < 500_000:
@@ -469,11 +487,15 @@ def main() -> None:
         "source_coverage": {
             "required_tile_count": len(input_records),
             "total_decoded_points": total_points,
-            "total_class_2_ground_points": total_ground,
+            "total_class_2_ground_points": total_class_2_ground,
+            "total_class_8_model_key_points": total_class_8_keypoints,
+            "total_class_2_and_8_terrain_points": total_terrain_source_points,
             "tiles": input_records,
         },
         "terrain": {
-            "method": "Delaunay triangulation in 1 km partitions over actual class-2 returns selected nearest to each 2 m XY grid-cell centre.",
+            "method": "Delaunay triangulation in 1 km partitions over actual ICGC class-2 ground returns and class-8 model key points, selected nearest to each 2 m XY grid-cell centre.",
+            "source_classes": [2, 8],
+            "source_class_names": {"2": "Ground", "8": "Model key points"},
             "grid_cell_size_m": args.cell_size_m,
             "maximum_triangle_edge_m": args.max_triangle_edge_m,
             "partition_halo_m": args.partition_halo_m,
@@ -514,7 +536,9 @@ def main() -> None:
         "status": manifest["status"],
         "input_tiles": len(input_records),
         "decoded_points": total_points,
-        "ground_class_2_points": total_ground,
+        "ground_class_2_points": total_class_2_ground,
+        "model_keypoints_class_8_points": total_class_8_keypoints,
+        "terrain_source_class_2_and_8_points": total_terrain_source_points,
         "occupied_ground_cells": valid_cells,
         "mesh_partitions": len(mesh_tiles),
         "mesh_vertices": total_vertices,
