@@ -95,10 +95,16 @@ jobs:
                   webgl_context: webgl
                 };
               });
-              await page.screenshot({ path: "/tmp/F21_PILOT_VISUAL_VERIFICATION.png", fullPage: true });
               const report = { result, browser: await browser.version(), console_errors: errors };
-              fs.writeFileSync("/tmp/F21_PILOT_VISUAL_VERIFICATION.json", JSON.stringify(report, null, 2) + "\n");
-              console.log(JSON.stringify(report, null, 2));
+              fs.writeFileSync("/tmp/F21_PILOT_VISUAL_VERIFICATION.json", JSON.stringify(report, null, 2) + "\\n");
+              console.log("VISUAL_ACCEPTANCE_RESULT", JSON.stringify(report, null, 2));
+              await page.screenshot({
+                path: "/tmp/F21_PILOT_VISUAL_VERIFICATION.png",
+                fullPage: false,
+                timeout: 120000,
+                animations: "disabled",
+                caret: "hide"
+              });
               if (result.runtime_state !== "VALIDAT" ||
                   result.scene_status !== "GEOMETRIA ORIGINAL CARREGADA" ||
                   Number(result.packages) !== 4 ||
