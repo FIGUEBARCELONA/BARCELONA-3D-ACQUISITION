@@ -1,0 +1,78 @@
+name: F21 ICGC WCS 1.0 GTiff numeric elevation test
+on:
+  push:
+    branches:
+      - work/f21-full-scene-integration-20261211
+    paths:
+      - ".github/workflows/f21-icgc-wcs-gtiff-probe.yml"
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Retrieve a 100 m square of official AMB DTM as WCS 1.0 GTiff
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/f21-icgc-wcs-gtiff
+          python -m pip install --disable-pip-version-check --no-cache-dir requests rasterio numpy
+          python - <<'PY'
+          from pathlib import Path
+          import json, requests, rasterio, numpy as np, re
+
+          root=Path("/tmp/f21-icgc-wcs-gtiff")
+          endpoint="https://geoserveis.icgc.cat/servei/catalunya/elevacions-territorial/wms"
+          coverage="model-elevacions-terreny-amb-lidar-25cm-2022"
+          bbox="429000,4581000,429100,4581100"
+          session=requests.Session()
+          session.headers.update({"User-Agent":"F21-ICGC-WCS-GTiff-validation/1.0","Accept":"image/tiff,application/xml,*/*"})
+          params=[
+            ("service","WCS"),("version","1.0.0"),("request","GetCoverage"),
+            ("coverage",coverage),("CRS","EPSG:25831"),("BBOX",bbox),
+            ("RESX","0.25"),("RESY","0.25"),("FORMAT","GTiff")
+          ]
+          response=session.get(endpoint,params=params,timeout=(20,120))
+          target=root/"amb_dtm_25cm_100m_GTiff.bin"
+          target.write_bytes(response.content)
+          report={
+            "endpoint":endpoint,"coverage_id":coverage,"bbox_epsg25831":bbox,
+            "request_params":params,"status":response.status_code,
+            "content_type":response.headers.get("content-type"),
+            "bytes":len(response.content),"final_url":response.url,
+            "signature_hex":response.content[:16].hex(),
+            "exception_excerpt":re.sub(r"\\s+"," ",response.text)[:1500] if not response.ok else None
+          }
+          if response.ok:
+            try:
+              with rasterio.open(target) as ds:
+                arr=ds.read(1,masked=True)
+                valid=arr.compressed()
+                report["raster"]={
+                  "driver":ds.driver,"width":ds.width,"height":ds.height,
+                  "count":ds.count,"dtypes":list(ds.dtypes),
+                  "crs":str(ds.crs) if ds.crs else None,
+                  "transform":list(ds.transform),"bounds":list(ds.bounds),
+                  "nodata":ds.nodata,"valid_pixels":int(valid.size),
+                  "min":float(valid.min()) if valid.size else None,
+                  "max":float(valid.max()) if valid.size else None,
+                  "mean":float(valid.mean()) if valid.size else None,
+                  "sample":np.unique(valid[::max(1,valid.size//40)]).tolist()[:40] if valid.size else []
+                }
+                report["numeric_elevation_candidate"]=(
+                  ds.count==1 and valid.size>0 and ds.dtypes[0] not in ("uint8","uint16")
+                  and report["raster"]["max"]-report["raster"]["min"]>1
+                )
+            except Exception as exc:
+              report["raster_open_error"]=str(exc)
+          (root/"WCS_GTiff_NUMERIC_DTM_REPORT.json").write_text(json.dumps(report,indent=2)+"\n")
+          print(json.dumps(report,indent=2))
+          PY
+      - name: Upload numeric GTiff test and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-WCS-GTIFF-NUMERIC-DTM-TEST-20261211
+          path: /tmp/f21-icgc-wcs-gtiff/
+          if-no-files-found: warn
+          retention-days: 30
