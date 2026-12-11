@@ -40,13 +40,14 @@ jobs:
             page.on("response",r=>responses.push({url:r.url(),status:r.status(),contentType:r.headers()["content-type"]||null,contentLength:r.headers()["content-length"]||null}));
             try {
               await page.goto("https://visors.icgc.cat/appdownloads/",{waitUntil:"networkidle",timeout:120000});
-              await page.waitForTimeout(1500);
-              const deny=page.locator('a[aria-label="deny cookies"]');
-              if(await deny.count()) await deny.click();
-              await page.locator('a[href="#maintabs-1"]').click();
-              await page.waitForTimeout(800);
+              await page.waitForTimeout(2000);
               await page.locator('a[href="#tabsfme-3"]').click();
               await page.waitForTimeout(1200);
+              const firstAreaField=page.locator("#xminfme");
+              if(!(await firstAreaField.isVisible())){
+                await page.getByText("Per àrea",{exact:true}).click();
+                await page.waitForTimeout(1000);
+              }
 
               const coords={
                 xminfme:"429750",xmaxfme:"430250",
