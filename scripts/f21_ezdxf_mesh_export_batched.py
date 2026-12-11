@@ -454,6 +454,65 @@ def main():
             del doc
         gc.collect()
 
+    # Establish one shared pilot scene origin so the four building batches and all
+    # ten DGN linework packages use the same local Three.js coordinate frame.
+    scene_mins = []
+    scene_maxs = []
+    for building in report["building_meshes"]:
+        bounds = building.get("geospatial_bounds")
+        if bounds:
+            scene_mins.append(bounds["min"])
+            scene_maxs.append(bounds["max"])
+    for line in report.get("topography_lines", []):
+        bounds = line.get("geometry", {}).get("geospatial_bounds")
+        if bounds and bounds.get("world_min") and bounds.get("world_max"):
+            scene_mins.append(bounds["world_min"])
+            scene_maxs.append(bounds["world_max"])
+    if not scene_mins:
+        raise RuntimeError("Cannot establish a shared pilot scene origin: no source bounds were reported.")
+    pilot_min = [min(v[i] for v in scene_mins) for i in range(3)]
+    pilot_max = [max(v[i] for v in scene_maxs) for i in range(3)]
+    pilot_origin = [(pilot_min[i] + pilot_max[i]) / 2.0 for i in range(3)]
+    report["pilot_scene"] = {
+        "crs": "EPSG:25831",
+        "units": "metre",
+        "origin_float64": pilot_origin,
+        "world_bounds": {"min": pilot_min, "max": pilot_max},
+        "positioning": "All assets are positioned relative to this shared Float64 pilot origin.",
+    }
+
+    for building in report["building_meshes"]:
+        if not building.get("meta_path") or not building.get("items_path"):
+            continue
+        meta_path = pathlib.Path(building["meta_path"])
+        items_path = pathlib.Path(building["items_path"])
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        items = json.loads(items_path.read_text(encoding="utf-8"))
+        barrio_origin = meta["geospatial"]["scene_origin_float64"]
+        barrio_translation = [barrio_origin[i] - pilot_origin[i] for i in range(3)]
+        for item in items:
+            entity_origin = item.get("entity_origin_float64")
+            if entity_origin is not None:
+                item["entity_origin_relative_to_pilot_scene_origin"] = [
+                    entity_origin[i] - pilot_origin[i] for i in range(3)
+                ]
+        items_path.write_text(json.dumps(items, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        meta["geospatial"]["pilot_scene_origin_float64"] = pilot_origin
+        meta["geospatial"]["barrio_scene_translation_relative_to_pilot_scene_origin"] = barrio_translation
+        meta["exported_geometry"]["items_sha256"] = sha256_file(items_path)
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        building["pilot_scene_origin_float64"] = pilot_origin
+        building["barrio_scene_translation_relative_to_pilot_scene_origin"] = barrio_translation
+        building["items_sha256"] = sha256_file(items_path)
+        building["meta_sha256"] = sha256_file(meta_path)
+
+    for line in report.get("topography_lines", []):
+        bounds = line.get("geometry", {}).get("geospatial_bounds")
+        if bounds and bounds.get("origin"):
+            bounds["origin_relative_to_pilot_scene_origin"] = [
+                bounds["origin"][i] - pilot_origin[i] for i in range(3)
+            ]
+
     ready_statuses = {"MESH_BUFFERS_PREPARED", "MESH_BUFFERS_PREPARED_WITH_ZERO_AREA_FACES_OMITTED"}
     ready = sum(1 for x in report["building_meshes"] if x["status"] in ready_statuses)
     zero_area_faces_omitted = sum(x.get("zero_area_faces_omitted", 0) for x in report["building_meshes"])
