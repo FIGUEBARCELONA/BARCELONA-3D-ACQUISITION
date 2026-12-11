@@ -1,0 +1,91 @@
+name: F21 ICGC COG IPv4 byte-range access probe
+on:
+  push:
+    branches:
+      - work/f21-full-scene-integration-20261211
+    paths:
+      - ".github/workflows/f21-icgc-cog-ipv4-probe.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Probe direct and official proxy byte-range access without downloading the COG
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/f21-cog-ipv4
+          python - <<'PY'
+          from pathlib import Path
+          import json, subprocess, urllib.parse
+
+          root=Path("/tmp/f21-cog-ipv4")
+          url="https://datacloud.icgc.cat/datacloud/model-elevacions-terreny/tif_unzip/model-elevacions-terreny-lidar-amb-25cm-2022-2022.tif"
+          proxy="https://proxy.icgc.cat/proxy/proxy_icgc.cgi?url="+urllib.parse.quote(url,safe="")
+          targets=[("direct",url),("icgc_proxy",proxy)]
+          expected_total=24310268511
+          results=[]
+          for name,target in targets:
+              headers=root/(name+".headers")
+              body=root/(name+".bin")
+              command=[
+                  "curl","-4","-L","--silent","--show-error",
+                  "--connect-timeout","20","--max-time","75",
+                  "--range","0-16383","--max-filesize","65536",
+                  "-H","User-Agent: F21-ICGC-COG-IPv4-probe/1.0",
+                  "-D",str(headers),"-o",str(body),
+                  "-w","%{http_code}\t%{size_download}\t%{content_type}\t%{url_effective}",
+                  target,
+              ]
+              proc=subprocess.run(command,text=True,capture_output=True)
+              raw=proc.stdout.strip().split("\t")
+              status=int(raw[0]) if raw and raw[0].isdigit() else None
+              size=int(raw[1]) if len(raw)>1 and raw[1].isdigit() else None
+              content_type=raw[2] if len(raw)>2 else None
+              effective=raw[3] if len(raw)>3 else None
+              header_text=headers.read_text(errors="replace") if headers.exists() else ""
+              content_range=None
+              for line in header_text.splitlines():
+                  if line.lower().startswith("content-range:"):
+                      content_range=line.split(":",1)[1].strip()
+              match=None
+              if content_range:
+                  import re
+                  match=re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)",content_range)
+              total=int(match.group(3)) if match else None
+              result={
+                  "name":name,"curl_exit":proc.returncode,"http_status":status,
+                  "bytes_downloaded":size,"content_type":content_type,
+                  "content_range":content_range,"range_total_bytes":total,
+                  "effective_url":effective,"stderr":proc.stderr[-2000:],
+                  "probe_file_bytes":body.stat().st_size if body.exists() else 0,
+              }
+              results.append(result)
+              print(json.dumps(result))
+          passed=any(
+              x["curl_exit"]==0 and x["http_status"]==206
+              and x["range_total_bytes"]==expected_total
+              and x["probe_file_bytes"]<=16384
+              for x in results
+          )
+          report={
+              "status":"PASS_IPV4_BYTE_RANGE" if passed else "BLOCKED_IPV4_BYTE_RANGE",
+              "source":url,"expected_total_bytes":expected_total,"results":results,
+              "policy":"No full-file download attempted; every request is capped at 64 KiB."
+          }
+          (root/"F21_ICGC_COG_IPV4_RANGE_REPORT.json").write_text(json.dumps(report,indent=2)+"\n")
+          print(json.dumps(report,indent=2))
+          if not passed:
+              raise SystemExit("Neither the direct ICGC host nor its proxy returned a bounded 206 byte-range response.")
+          PY
+      - name: Upload bounded COG access evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-COG-IPV4-RANGE-PROBE-20261211
+          path: /tmp/f21-cog-ipv4/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
