@@ -1,0 +1,95 @@
+name: F21 ICGC WCS raw elevation band and legacy format probe
+on:
+  push:
+    branches:
+      - work/f21-full-scene-integration-20261211
+    paths:
+      - ".github/workflows/f21-icgc-wcs-raw-band-probe.yml"
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Test numeric range-subset and WCS 1.0 GeoTIFF extraction
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/f21-icgc-wcs-raw
+          python -m pip install --disable-pip-version-check --no-cache-dir requests rasterio numpy
+          python - <<'PY'
+          from pathlib import Path
+          import json, requests, rasterio, numpy as np, re
+
+          root=Path("/tmp/f21-icgc-wcs-raw")
+          endpoint="https://geoserveis.icgc.cat/servei/catalunya/elevacions-territorial/wms"
+          coverage="model-elevacions-terreny-amb-lidar-25cm-2022"
+          bbox=(429000,4581000,429100,4581100)
+          session=requests.Session()
+          session.headers.update({"User-Agent":"F21-ICGC-WCS-range-subset-validation/1.0","Accept":"image/tiff,application/xml,*/*"})
+          report={"endpoint":endpoint,"coverage_id":coverage,"bbox_epsg25831":bbox,"attempts":[]}
+
+          describe=session.get(endpoint,params={"service":"WCS","version":"1.0.0","request":"DescribeCoverage","COVERAGE":coverage},timeout=(15,60))
+          (root/"WCS10_DescribeCoverage.xml").write_bytes(describe.content)
+          report["wcs10_describe"]={"status":describe.status_code,"content_type":describe.headers.get("content-type"),"bytes":len(describe.content),"excerpt":re.sub(r"\\s+"," ",describe.text)[:1500]}
+
+          requests_to_try=[
+            ("wcs20-range-subset",[
+              ("service","WCS"),("version","2.0.1"),("request","GetCoverage"),
+              ("coverageId",coverage),("format","image/tiff"),
+              ("subsettingCrs","http://www.opengis.net/def/crs/EPSG/0/25831"),
+              ("outputCrs","http://www.opengis.net/def/crs/EPSG/0/25831"),
+              ("subset","x(429000,429100)"),("subset","y(4581000,4581100)"),
+              ("rangeSubset","band1")
+            ]),
+            ("wcs10-geotiff-res",[
+              ("service","WCS"),("version","1.0.0"),("request","GetCoverage"),
+              ("coverage",coverage),("CRS","EPSG:25831"),
+              ("BBOX","429000,4581000,429100,4581100"),
+              ("RESX","0.25"),("RESY","0.25"),("FORMAT","GeoTIFF")
+            ]),
+            ("wcs10-image-tiff-res",[
+              ("service","WCS"),("version","1.0.0"),("request","GetCoverage"),
+              ("coverage",coverage),("CRS","EPSG:25831"),
+              ("BBOX","429000,4581000,429100,4581100"),
+              ("RESX","0.25"),("RESY","0.25"),("FORMAT","image/tiff")
+            ]),
+            ("wcs10-geotiff-size",[
+              ("service","WCS"),("version","1.0.0"),("request","GetCoverage"),
+              ("coverage",coverage),("CRS","EPSG:25831"),
+              ("BBOX","429000,4581000,429100,4581100"),
+              ("WIDTH","400"),("HEIGHT","400"),("FORMAT","GeoTIFF")
+            ])
+          ]
+          for name,params in requests_to_try:
+              item={"name":name}
+              try:
+                  response=session.get(endpoint,params=params,timeout=(20,90))
+                  target=root/f"{name}.bin"
+                  target.write_bytes(response.content)
+                  item.update({"status":response.status_code,"content_type":response.headers.get("content-type"),"bytes":len(response.content),"signature_hex":response.content[:16].hex(),"final_url":response.url,"saved":target.name})
+                  if response.ok:
+                      try:
+                          with rasterio.open(target) as ds:
+                              arr=ds.read(1,masked=True)
+                              valid=arr.compressed()
+                              item["raster"]={"driver":ds.driver,"width":ds.width,"height":ds.height,"count":ds.count,"dtypes":list(ds.dtypes),"crs":str(ds.crs) if ds.crs else None,"transform":list(ds.transform),"bounds":list(ds.bounds),"nodata":ds.nodata,"valid_pixels":int(valid.size),"min":float(valid.min()) if valid.size else None,"max":float(valid.max()) if valid.size else None,"mean":float(valid.mean()) if valid.size else None,"sample":np.unique(valid[::max(1,valid.size//30)]).tolist()[:30] if valid.size else []}
+                              item["numeric_candidate"]=ds.count==1 and valid.size>0 and ds.dtypes[0] not in ("uint8","uint16")
+                      except Exception as exc:
+                          item["raster_open_error"]=str(exc)
+                  else:
+                      item["exception_excerpt"]=re.sub(r"\\s+"," ",response.text)[:1200]
+              except Exception as exc:
+                  item["error"]=str(exc)
+              report["attempts"].append(item)
+          (root/"WCS_RAW_BAND_REPORT.json").write_text(json.dumps(report,indent=2)+"\n")
+          print(json.dumps(report,indent=2))
+          PY
+      - name: Upload raw-band extraction diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-WCS-RAW-DTM-BAND-PROBE-20261211
+          path: /tmp/f21-icgc-wcs-raw/
+          if-no-files-found: warn
+          retention-days: 30
