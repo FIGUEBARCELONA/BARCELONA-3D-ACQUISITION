@@ -173,8 +173,6 @@ def main():
                 try:
                     entity_source_vertices = [as_vec3(v) for v in entity.vertices]
                     if entity_source_vertices:
-                        entity_min = [min(float(p.x), float(p.y), float(p.z)) for p in entity_source_vertices]
-                        entity_max = [max(float(p.x), float(p.y), float(p.z)) for p in entity_source_vertices]
                         entity_bounds_min = [min(float(p.x) for p in entity_source_vertices), min(float(p.y) for p in entity_source_vertices), min(float(p.z) for p in entity_source_vertices)]
                         entity_bounds_max = [max(float(p.x) for p in entity_source_vertices), max(float(p.y) for p in entity_source_vertices), max(float(p.z) for p in entity_source_vertices)]
                         entity_origin = [(entity_bounds_min[i] + entity_bounds_max[i]) / 2.0 for i in range(3)]
