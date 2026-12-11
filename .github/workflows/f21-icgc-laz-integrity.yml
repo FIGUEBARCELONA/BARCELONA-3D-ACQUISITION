@@ -123,7 +123,7 @@ jobs:
                   report["complete"]=False
               report["tiles"].append(item)
               print(json.dumps(item,ensure_ascii=False))
-          pathlib.Path("report/F21_ICGC_LAZ_INTEGRITY.json").write_text(json.dumps(report,indent=2,ensure_ascii=False)+"\\n")
+          pathlib.Path("report/F21_ICGC_LAZ_INTEGRITY.json").write_text(json.dumps(report,indent=2,ensure_ascii=False)+"\n")
           print("FINAL_COMPLETE",report["complete"])
           if not report["complete"] or len(report["tiles"])!=4:
               sys.exit(2)
