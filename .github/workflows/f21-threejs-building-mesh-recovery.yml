@@ -1,0 +1,57 @@
+name: F21 building MESH to Three.js recovery
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-threejs-building-mesh-recovery.yml"
+      - "scripts/f21_libredwg_convert_normalized.py"
+      - "scripts/f21_building_mesh_prep.cjs"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  recover:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Download original municipal sources
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-CartoBCN-source-recovery-20261211
+          run-id: 48733210965
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: sources
+      - name: Reuse validated topography line buffers
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ThreeJS-geometry-prep-20261211
+          run-id: 48748544685
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: .
+      - name: Install pinned geometry and runtime packages
+        run: "npm install --no-audit --no-fund --no-save --save-exact cadkit-wasm@0.5.8 three@0.182.0"
+      - name: Convert DWG and normalize derived DXF
+        run: python scripts/f21_libredwg_convert_normalized.py
+      - name: Decode MESH and prepare Three.js BufferGeometry
+        run: node --expose-gc scripts/f21_building_mesh_prep.cjs
+      - name: Upload combined topography and building geometry evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ThreeJS-geometry-combined-20261211
+          path: |
+            data/F21_THREEJS_GEOMETRY/
+            reports/F21_THREEJS_GEOMETRY/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
