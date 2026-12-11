@@ -1,0 +1,251 @@
+name: F21 ICGC full-scene LiDAR coverage recovery
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-icgc-laz-full-scene-coverage.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  recover-and-verify-full-scene-lidar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Download four previously verified original LAZ tiles
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ICGC-LAZ-ORIGINALS-VERIFIED-2021-2023
+          run-id: 48787063062
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: source/laz
+
+      - name: Download official ICGC one-kilometre tile index
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ICGC-tile-index-evidence
+          run-id: 48781898681
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: source/index
+
+      - name: Download validated four-neighbourhood geometry report
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ThreeJS-geometry-final-20261211
+          run-id: 48784219200
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: source/geometry
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned LAZ verification dependencies
+        run: python -m pip install --no-cache-dir laspy==2.6.1 lazrs==0.7.0 numpy==2.1.3
+
+      - name: Derive full scene bounds and exact missing ICGC tiles
+        run: |
+          set -euo pipefail
+          mkdir -p output/F21_ICGC_LAZ_FULL_SCENE
+          python - <<'PY'
+          from pathlib import Path
+          import json, math
+          import numpy as np
+          root=Path("source")
+          index=json.loads((root/"index"/"lidar-territorial-tall.json").read_text())
+          if "25831" not in (index.get("crs") or {}).get("properties",{}).get("name",""):
+              raise SystemExit("Official ICGC tile index is not EPSG:25831.")
+          reports=list((root/"geometry").rglob("F21_THREEJS_GEOMETRY_REPORT.json"))
+          if len(reports)!=1:
+              raise SystemExit(f"Expected one geometry report, found {len(reports)}")
+          report=json.loads(reports[0].read_text())
+          if report.get("status")!="COMPLETE" or len(report.get("building_meshes",[]))!=4 or len(report.get("topography_lines",[]))!=10:
+              raise SystemExit("The four-building/ten-topography geometry report is not complete.")
+          bounds=[]
+          for item in report["building_meshes"]:
+              b=item["geospatial_bounds"]; bounds.append((b["min"],b["max"]))
+          for item in report["topography_lines"]:
+              b=item["geometry"]["geospatial_bounds"]; bounds.append((b["world_min"],b["world_max"]))
+          scene_min=[min(float(b[0][i]) for b in bounds) for i in range(3)]
+          scene_max=[max(float(b[1][i]) for b in bounds) for i in range(3)]
+          xmin,ymin,xmax,ymax=scene_min[0],scene_min[1],scene_max[0],scene_max[1]
+          required=[]
+          for feature in index["features"]:
+              ring=feature["geometry"]["coordinates"][0]
+              tx0=min(float(p[0]) for p in ring); ty0=min(float(p[1]) for p in ring)
+              tx1=max(float(p[0]) for p in ring); ty1=max(float(p[1]) for p in ring)
+              if tx1 < xmin or tx0 > xmax or ty1 < ymin or ty0 > ymax:
+                  continue
+              props=feature["properties"]
+              tile=str(props["ID1K"]); block=str(props["ID10K"])
+              required.append({"tile":tile,"block":block,"bounds":[tx0,ty0,tx1,ty1]})
+          required.sort(key=lambda x:x["tile"])
+          if not required:
+              raise SystemExit("No ICGC 1km tiles intersect the full geometry extent.")
+          existing={p.name for p in (root/"laz"/"originals").glob("*.laz")}
+          missing=[x for x in required if not any(f"full1km{x['tile']}-2021-2023.laz" in n for n in existing)]
+          if len(required)!=12:
+              raise SystemExit(f"Expected 12 intersecting 1km cells for this four-neighbourhood extent, found {len(required)}.")
+          if len(existing)!=4:
+              raise SystemExit(f"Expected the four already verified LAZ files, found {len(existing)}.")
+          if len(missing)!=8:
+              raise SystemExit(f"Expected eight missing LAZ cells, found {len(missing)}.")
+          out=Path("output/F21_ICGC_LAZ_FULL_SCENE")
+          (out/"required_tiles.json").write_text(json.dumps({
+            "crs":"EPSG:25831",
+            "geometry_scene_bounds":{"xmin":xmin,"ymin":ymin,"xmax":xmax,"ymax":ymax},
+            "scene_min":scene_min,"scene_max":scene_max,
+            "required_tile_count":len(required),
+            "already_verified_tile_count":len(required)-len(missing),
+            "missing_tile_count":len(missing),
+            "required_tiles":required,
+            "missing_tiles":missing
+          },indent=2,ensure_ascii=False)+"\n")
+          with (out/"missing_tiles.tsv").open("w") as f:
+              for item in missing:
+                  f.write(f"{item['tile']}\t{item['block']}\n")
+          print(json.dumps({
+            "scene_bounds_epsg25831":{"xmin":xmin,"ymin":ymin,"xmax":xmax,"ymax":ymax},
+            "scene_width_m":xmax-xmin,"scene_height_m":ymax-ymin,
+            "required_tiles":[x["tile"] for x in required],
+            "existing_verified_tiles":sorted(x for x in (t["tile"] for t in required) if any(f"full1km{x}-2021-2023.laz" in n for n in existing)),
+            "missing_tiles":[x["tile"] for x in missing]
+          },indent=2))
+          PY
+
+      - name: Download eight additional original ICGC LAZ cells
+        timeout-minutes: 150
+        run: |
+          set -euo pipefail
+          mkdir -p source/laz/originals source/laz/report
+          while IFS=$'\t' read -r tile block; do
+            [ -n "$tile" ] || continue
+            name="lidar-territorial-v3r1-full1km${tile}-2021-2023.laz"
+            url="https://proxy.icgc.cat/proxy/proxy_icgc.cgi?url=https://datacloud.icgc.cat/datacloud/lidar-territorial/laz_unzip/full10km${block}/${name}"
+            echo "DOWNLOAD_TILE=${tile}"
+            echo "SOURCE_URL=${url}"
+            curl -4 --fail --location --silent --show-error \
+              --connect-timeout 60 --max-time 2400 --retry 3 --retry-all-errors --retry-delay 5 \
+              --dump-header "source/laz/report/${tile}.headers" \
+              --output "source/laz/originals/${name}.part" \
+              --write-out "TILE=${tile} HTTP=%{http_code} TYPE=%{content_type} BYTES=%{size_download} TOTAL=%{time_total} SPEED=%{speed_download}\n" \
+              "${url}"
+            size="$(stat -c %s "source/laz/originals/${name}.part")"
+            if [ "$size" -lt 100000000 ]; then
+              echo "Refusing suspiciously short LAZ payload for ${tile}: ${size} bytes"
+              exit 2
+            fi
+            mv "source/laz/originals/${name}.part" "source/laz/originals/${name}"
+          done < output/F21_ICGC_LAZ_FULL_SCENE/missing_tiles.tsv
+
+      - name: Decode and verify all twelve original LAZ cells against the geometry extent
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, json, sys
+          import laspy
+          import numpy as np
+          root=Path("source")
+          plan=json.loads((Path("output/F21_ICGC_LAZ_FULL_SCENE")/"required_tiles.json").read_text())
+          existing_report=root/"laz"/"report"/"F21_ICGC_LAZ_INTEGRITY.json"
+          prior=json.loads(existing_report.read_text())
+          if not prior.get("complete") or len(prior.get("tiles",[]))!=4:
+              raise SystemExit("The four previously downloaded source LAZ files are not verified.")
+          report={
+            "status":"COMPLETE","source":"ICGC LiDAR Territorial v3r1 2021-2023 original LAZ",
+            "crs":"EPSG:25831","geometry_scene_bounds":plan["geometry_scene_bounds"],
+            "required_tile_count":plan["required_tile_count"],"tiles":[],
+            "total_decoded_points":0,"total_class_2_ground_points":0,"complete":True
+          }
+          for tile in plan["required_tiles"]:
+              tile_id=tile["tile"]; xmin,ymin,xmax,ymax=tile["bounds"]
+              matches=list((root/"laz"/"originals").glob(f"*full1km{tile_id}-2021-2023.laz"))
+              if len(matches)!=1:
+                  raise SystemExit(f"Expected exactly one LAZ file for tile {tile_id}, found {len(matches)}")
+              path=matches[0]
+              if path.stat().st_size<100000000:
+                  raise SystemExit(f"LAZ payload suspiciously short for tile {tile_id}")
+              digest=hashlib.sha256()
+              with path.open("rb") as stream:
+                  for block in iter(lambda:stream.read(8*1024*1024),b""): digest.update(block)
+              item={"tile":tile_id,"id10k":tile["block"],"filename":path.name,"file_bytes":path.stat().st_size,"sha256":digest.hexdigest()}
+              with laspy.open(path) as reader:
+                  h=reader.header; crs=h.parse_crs(); epsg=crs.to_epsg() if crs else None
+                  item.update({
+                    "las_version":str(h.version),"point_format":int(h.point_format.id),
+                    "point_record_length":int(h.point_format.size),"header_point_count":int(h.point_count),
+                    "crs_epsg_from_las":epsg,
+                    "header_bounds":{"min":[float(x) for x in h.mins],"max":[float(x) for x in h.maxs]}
+                  })
+                  if epsg!=25831:
+                      raise SystemExit(f"Tile {tile_id} does not carry EPSG:25831 in its LAS header: {epsg}")
+                  count=0; ground=0; classes={}; mins=[float("inf")]*3; maxs=[float("-inf")]*3
+                  for chunk in reader.chunk_iterator(1000000):
+                      n=len(chunk); count+=n
+                      cls=np.asarray(chunk.classification,dtype=np.uint8)
+                      ground+=int(np.count_nonzero(cls==2))
+                      unique,counts=np.unique(cls,return_counts=True)
+                      for key,value in zip(unique,counts): classes[str(int(key))]=classes.get(str(int(key)),0)+int(value)
+                      for axis,values in enumerate((chunk.x,chunk.y,chunk.z)):
+                          mins[axis]=min(mins[axis],float(np.min(values)))
+                          maxs[axis]=max(maxs[axis],float(np.max(values)))
+                  xy_ok=(mins[0]>=xmin-0.01 and maxs[0]<=xmax+0.01 and mins[1]>=ymin-0.01 and maxs[1]<=ymax+0.01)
+                  item.update({
+                    "decoded_point_count":count,"ground_class_2_count":ground,
+                    "classification_counts":classes,"decoded_bounds":{"min":mins,"max":maxs},
+                    "decoded_xy_bounds_match_tile":xy_ok,
+                    "complete":count==int(h.point_count) and xy_ok and count>0
+                  })
+              if not item["complete"]:
+                  report["complete"]=False
+                  raise SystemExit(f"Tile {tile_id} failed complete decode/bounds verification.")
+              report["total_decoded_points"]+=item["decoded_point_count"]
+              report["total_class_2_ground_points"]+=item["ground_class_2_count"]
+              report["tiles"].append(item)
+              print(json.dumps({"tile":tile_id,"bytes":item["file_bytes"],"points":item["decoded_point_count"],"ground_class_2":item["ground_class_2_count"],"sha256":item["sha256"]}))
+          if len(report["tiles"])!=12 or not report["complete"]:
+              raise SystemExit("The complete scene LAZ set is not verified.")
+          out=Path("output/F21_ICGC_LAZ_FULL_SCENE")
+          report["newly_acquired_tiles"]=[x["tile"] for x in plan["missing_tiles"]]
+          report["previously_verified_tiles"]=[x["tile"] for x in plan["required_tiles"] if x["tile"] not in report["newly_acquired_tiles"]]
+          (out/"F21_ICGC_LAZ_FULL_SCENE_COVERAGE_MANIFEST.json").write_text(json.dumps(report,indent=2,ensure_ascii=False)+"\n")
+          for tile in plan["missing_tiles"]:
+              src=next((root/"laz"/"originals").glob(f"*full1km{tile['tile']}-2021-2023.laz"))
+              import shutil
+              shutil.copy2(src,out/src.name)
+          print("F21_ICGC_LAZ_FULL_SCENE_RESULT",json.dumps({
+            "status":report["status"],"required_tiles":len(report["tiles"]),
+            "newly_acquired_tiles":report["newly_acquired_tiles"],
+            "total_decoded_points":report["total_decoded_points"],
+            "total_ground_class_2_points":report["total_class_2_ground_points"],
+            "scene_bounds":report["geometry_scene_bounds"]
+          },ensure_ascii=False))
+          PY
+
+      - name: Upload eight new LAZ cells and full twelve-cell coverage manifest
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-LAZ-ADDITIONAL-8-TILES-VERIFIED-2021-2023
+          path: output/F21_ICGC_LAZ_FULL_SCENE/
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
+
+      - name: Upload full-scene LiDAR recovery diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-LAZ-FULL-SCENE-DIAGNOSTICS
+          path: |
+            output/F21_ICGC_LAZ_FULL_SCENE/
+            source/laz/report/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
