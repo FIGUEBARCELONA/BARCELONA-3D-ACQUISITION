@@ -1,0 +1,49 @@
+name: F21 LibreDWG to Three.js geometry preparation
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-threejs-geometry-prep.yml"
+      - "scripts/f21_libredwg_convert.py"
+      - "scripts/f21_threejs_mesh_prep.cjs"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  prepare:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Download verified municipal originals
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-CartoBCN-source-recovery-20261211
+          run-id: 48733210965
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: sources
+      - name: Install pinned geometry and runtime packages
+        run: "npm install --no-audit --no-fund --no-save --save-exact cadkit-wasm@0.5.8 three@0.182.0"
+      - name: Convert original building DWG MESH with verified LibreDWG
+        run: python scripts/f21_libredwg_convert.py
+      - name: Build and validate Three.js geometry buffers
+        run: node --expose-gc scripts/f21_threejs_mesh_prep.cjs
+      - name: Upload detached Three.js geometry and evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ThreeJS-geometry-prep-20261211
+          path: |
+            data/F21_THREEJS_GEOMETRY/
+            reports/F21_THREEJS_GEOMETRY/
+          if-no-files-found: warn
+          retention-days: 7
+          compression-level: 0
