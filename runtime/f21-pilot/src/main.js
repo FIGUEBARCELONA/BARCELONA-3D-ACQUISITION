@@ -271,12 +271,19 @@ async function start() {
     );
     if (notReady.length) throw new Error("Hi ha paquets MESH sense validació Three.js completa.");
 
-    const elevatedLines = (report.topography_lines || []).filter((line) => {
-      const bounds = line.geometry?.geospatial_bounds;
-      return line.status === "THREEJS_LINES_READY" && bounds && (bounds.world_max[2] - bounds.world_min[2]) > 0.01;
+    const topographyLines = (report.topography_lines || []).filter((line) =>
+      line.status === "THREEJS_LINES_READY" && line.geometry?.geospatial_bounds
+    );
+    if (topographyLines.length !== 10) {
+      throw new Error("El manifest no conté les deu capes DGN originals esperades.");
+    }
+    const elevatedLines = topographyLines.filter((line) => {
+      const bounds = line.geometry.geospatial_bounds;
+      return (bounds.world_max[2] - bounds.world_min[2]) > 0.01;
     });
+    const planimetricLines = topographyLines.filter((line) => !elevatedLines.includes(line));
     const boundsList = report.building_meshes.map((entry) => entry.geospatial_bounds);
-    for (const line of elevatedLines) {
+    for (const line of topographyLines) {
       boundsList.push({ min: line.geometry.geospatial_bounds.world_min, max: line.geometry.geospatial_bounds.world_max });
     }
     const worldBounds = unionBounds(boundsList);
@@ -303,12 +310,19 @@ async function start() {
 
     const lineMaterial = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.82, depthWrite: false });
     let totalLineSegments = 0;
-    for (let i = 0; i < elevatedLines.length; i++) {
-      const line = elevatedLines[i];
-      setProgress(68 + (i / Math.max(1, elevatedLines.length)) * 27, "Carregant línies DGN 3D · " + shortLineName(line) + "…");
+    for (let i = 0; i < topographyLines.length; i++) {
+      const line = topographyLines[i];
+      const hasElevation = elevatedLines.includes(line);
+      const layerType = hasElevation ? "Topografia 3D · " : "Planimetria 2D · ";
+      setProgress(68 + (i / Math.max(1, topographyLines.length)) * 27, "Carregant DGN " + (hasElevation ? "3D" : "2D") + " · " + shortLineName(line) + "…");
       const loaded = await loadTopographyLine(line, lineMaterial);
       totalLineSegments += loaded.segments;
-      addLayerControl("Topografia · " + shortLineName(line), loaded.object, formatNumber(loaded.segments) + " seg.");
+      addLayerControl(
+        layerType + shortLineName(line),
+        loaded.object,
+        formatNumber(loaded.segments) + " seg.",
+        hasElevation
+      );
     }
 
     byId("stat-tiles").textContent = formatNumber(report.building_meshes.length);
