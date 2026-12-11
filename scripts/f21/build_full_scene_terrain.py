@@ -306,6 +306,9 @@ def main() -> None:
             raise SystemExit(f"Full-scene orthophoto and municipal geometry disagree at {key}.")
     if not ortho_image_path.is_file():
         raise SystemExit("Missing 50 cm/pixel full-scene ICGC runtime orthophoto.")
+    expected_preview = (ortho.get("files") or {}).get(ortho_image_path.name, {}).get("sha256")
+    if not expected_preview or sha256_file(ortho_image_path).lower() != str(expected_preview).lower():
+        raise SystemExit("The full-scene runtime orthophoto does not match its acquisition SHA-256.")
     with Image.open(ortho_image_path) as image:
         if list(image.size) != [
             int(ortho["runtime_preview_dimensions_pixels"]["width"]),
