@@ -171,6 +171,18 @@ def main():
             # Pass 2: tessellate each original MESH face and emit flat-shaded triangles.
             for entity_index, entity in enumerate(entities):
                 try:
+                    entity_source_vertices = [as_vec3(v) for v in entity.vertices]
+                    if entity_source_vertices:
+                        entity_min = [min(float(p.x), float(p.y), float(p.z)) for p in entity_source_vertices]
+                        entity_max = [max(float(p.x), float(p.y), float(p.z)) for p in entity_source_vertices]
+                        entity_bounds_min = [min(float(p.x) for p in entity_source_vertices), min(float(p.y) for p in entity_source_vertices), min(float(p.z) for p in entity_source_vertices)]
+                        entity_bounds_max = [max(float(p.x) for p in entity_source_vertices), max(float(p.y) for p in entity_source_vertices), max(float(p.z) for p in entity_source_vertices)]
+                        entity_origin = [(entity_bounds_min[i] + entity_bounds_max[i]) / 2.0 for i in range(3)]
+                    else:
+                        entity_bounds_min = list(origin)
+                        entity_bounds_max = list(origin)
+                        entity_origin = list(origin)
+                    entity_max_local_abs = 0.0
                     builder = MeshBuilder.from_mesh(entity)
                     start_vertex = len(positions) // 3
                     entity_triangles = 0
@@ -236,12 +248,13 @@ def main():
                                 cross = -cross
                             normal = cross.normalize()
                             for p in (a, b, c):
-                                lx, ly, lz = float(p.x) - origin[0], float(p.y) - origin[1], float(p.z) - origin[2]
-                                max_local_abs = max(max_local_abs, abs(lx), abs(ly), abs(lz))
+                                lx, ly, lz = float(p.x) - entity_origin[0], float(p.y) - entity_origin[1], float(p.z) - entity_origin[2]
+                                entity_max_local_abs = max(entity_max_local_abs, abs(lx), abs(ly), abs(lz))
                                 positions.extend((lx, ly, lz))
                                 normals.extend((normal.x, normal.y, normal.z))
                             entity_triangles += 1
                     end_vertex = len(positions) // 3
+                    max_local_abs = max(max_local_abs, entity_max_local_abs)
                     items.append({
                             "source_entity_index": entity_index,
                             "handle": entity.dxf.get("handle"),
@@ -251,6 +264,9 @@ def main():
                             "subdivision_levels": int(entity.dxf.get("subdivision_levels", 0) or 0),
                             "start_vertex": start_vertex,
                             "vertex_count": end_vertex - start_vertex,
+                            "origin_float64": entity_origin,
+                            "source_world_bounds": {"min": entity_bounds_min, "max": entity_bounds_max},
+                            "float32_error_bound_m": entity_max_local_abs * (2 ** -23),
                             "triangle_count": entity_triangles,
                             "face_count": entity_faces,
                             "degenerate_count": entity_degenerate,
@@ -309,10 +325,11 @@ def main():
                     "crs": "EPSG:25831",
                     "origin_float64": origin,
                     "world_bounds": {"min": [xmin, ymin, zmin], "max": [xmax, ymax, zmax]},
-                    "local_bounds": {
+                    "source_local_bounds_relative_to_scene_origin": {
                         "min": [xmin - origin[0], ymin - origin[1], zmin - origin[2]],
                         "max": [xmax - origin[0], ymax - origin[1], zmax - origin[2]],
                     },
+                    "local_coordinate_mode": "PER_MESH_ENTITY_ORIGIN",
                     "float32_error_bound_m": max_local_abs * (2 ** -23),
                 },
                 "source_mesh": {
@@ -326,6 +343,7 @@ def main():
                 "exported_geometry": {
                     "vertex_count": len(positions) // 3,
                     "triangle_count": total_triangles,
+                    "coordinate_mode": "PER_MESH_ENTITY_ORIGIN; each mesh_items entry carries its own WCS translation",
                     "degenerate_triangles": degenerate_triangles,
                     "degenerate_faces": degenerate_faces,
                     "degenerate_face_details": degenerate_face_details,
