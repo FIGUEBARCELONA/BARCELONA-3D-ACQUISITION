@@ -66,6 +66,30 @@ function main() {
         throw new Error("Face normals are not unit length within tolerance.");
       }
 
+      let minTriangleArea2 = Infinity;
+      let maxTriangleArea2 = 0;
+      for (let i = 0; i < positions.length; i += 9) {
+        const abx = positions[i + 3] - positions[i];
+        const aby = positions[i + 4] - positions[i + 1];
+        const abz = positions[i + 5] - positions[i + 2];
+        const acx = positions[i + 6] - positions[i];
+        const acy = positions[i + 7] - positions[i + 1];
+        const acz = positions[i + 8] - positions[i + 2];
+        const cx = aby * acz - abz * acy;
+        const cy = abz * acx - abx * acz;
+        const cz = abx * acy - aby * acx;
+        const area2 = Math.hypot(cx, cy, cz);
+        if (!(area2 > 1e-10)) throw new Error("Exported geometry contains a zero-area triangle at triangle " + (i / 9));
+        const nx = normals[i], ny = normals[i + 1], nz = normals[i + 2];
+        const alignment = (cx * nx + cy * ny + cz * nz) / area2;
+        if (alignment < 0.999) throw new Error("Face normal orientation mismatch at triangle " + (i / 9));
+        if (Math.abs(normals[i + 3] - nx) > 1e-6 || Math.abs(normals[i + 4] - ny) > 1e-6 || Math.abs(normals[i + 5] - nz) > 1e-6 || Math.abs(normals[i + 6] - nx) > 1e-6 || Math.abs(normals[i + 7] - ny) > 1e-6 || Math.abs(normals[i + 8] - nz) > 1e-6) {
+          throw new Error("Flat-shaded triangle normals differ between vertices at triangle " + (i / 9));
+        }
+        minTriangleArea2 = Math.min(minTriangleArea2, area2);
+        maxTriangleArea2 = Math.max(maxTriangleArea2, area2);
+      }
+
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
       geometry.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
@@ -122,6 +146,8 @@ function main() {
       result.status = "THREEJS_MESH_VALID";
       result.vertex_count = positions.length / 3;
       result.triangle_count = positions.length / 9;
+      result.min_triangle_area2_m2 = minTriangleArea2;
+      result.max_triangle_area2_m2 = maxTriangleArea2;
       result.position_sha256 = sha256File(posPath);
       result.normal_sha256 = sha256File(normPath);
       result.items_count = activeItems.length;
