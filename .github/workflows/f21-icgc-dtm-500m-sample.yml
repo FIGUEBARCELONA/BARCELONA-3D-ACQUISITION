@@ -71,7 +71,21 @@ jobs:
               fs.writeFileSync("output/F21_ICGC_DTM_500M_SAMPLE/upload_response.json",JSON.stringify({
                 status:uploadResponse.status(),url:uploadResponse.url(),result:uploadResult
               },null,2)+"\n");
-              await page.waitForTimeout(2500);
+              await page.waitForTimeout(1500);
+              await page.evaluate(()=>{
+                for(const id of ["ymaxfme","yminfme","xmaxfme","xminfme"]){
+                  const el=document.getElementById(id);
+                  if(el) el.dispatchEvent(new KeyboardEvent("keyup",{key:"0",bubbles:true}));
+                }
+              });
+              await page.waitForTimeout(700);
+              const updateButton=page.locator("#updateUserSelection button");
+              const updateVisible=await updateButton.isVisible().catch(()=>false);
+              if(updateVisible) await updateButton.click();
+              await page.waitForTimeout(1500);
+              await page.evaluate(()=>{
+                if(window.$ && $("#notice").hasClass("ui-dialog-content")) $("#notice").dialog("close");
+              });
 
               const state=await page.evaluate(()=>{
                 const body=document.body?.innerText||"";
@@ -84,6 +98,7 @@ jobs:
                   selectedFormat:document.querySelector('input[name="dwlFormatFme"]:checked')?.value||null,
                   buttonClass:button?.className||null,
                   buttonDisabled:!!button?.classList.contains("downloadButtonDisabled"),
+                  updateButtonVisible:(()=>{const e=document.getElementById("updateUserSelection");return !!e&&getComputedStyle(e).display!=="none";})(),
                   areaTooLarge:body.includes("Àrea massa gran per al producte seleccionat"),
                   areaTooSmall:body.includes("Àrea massa petita per al producte seleccionat"),
                   visibleStatus,
