@@ -107,6 +107,7 @@ function main() {
         assertClose(sceneOrigin[axis] - pilotOrigin[axis], barrioTranslation[axis], 1e-8, "Barrio-to-pilot transform");
       }
       const activeItems = items.filter(x => Number.isInteger(x.vertex_count) && x.vertex_count > 0);
+      if (activeItems.length !== meta.source_mesh.mesh_entity_count) throw new Error("One or more source MESH entities have no renderable triangles.");
       let expectedStart = 0;
       let itemFaces = 0;
       let itemTriangles = 0;
@@ -310,14 +311,18 @@ function main() {
     let lineMaterial = null;
     try {
       if (lineEntry.status !== "THREEJS_LINES_READY") throw new Error("Topography source package is not ready.");
+      if (!lineEntry.info || lineEntry.info.warningCount !== 0 || !lineEntry.stats || Object.keys(lineEntry.stats.unknownTypes || {}).length !== 0) throw new Error("Topography DGN contains parser warnings or unknown entity types.");
       const geometryReport = lineEntry.geometry;
       const geoBounds = geometryReport.geospatial_bounds;
+      if (geoBounds.max_error >= 0.001) throw new Error("Topography Float32 coordinate error bound exceeds 1 mm.");
+      if (geometryReport.line_buffer_report?.truncated || geometryReport.line_buffer_report?.degenerate !== 0) throw new Error("Topography line buffer is truncated or contains degenerate segments.");
       const originRelative = geoBounds.origin_relative_to_pilot_scene_origin;
       if (!Array.isArray(originRelative) || originRelative.length !== 3) throw new Error("Missing topography origin relative to shared pilot scene.");
       for (let axis = 0; axis < 3; axis++) {
         assertClose(geoBounds.origin[axis] - pilotOrigin[axis], originRelative[axis], 1e-8, "Topography origin transform");
       }
       const segmentInfo = geometryReport.buffers.segments;
+      if (path.isAbsolute(segmentInfo.path)) throw new Error("Topography segment path is not portable: " + segmentInfo.path);
       const segmentPath = path.resolve(segmentInfo.path);
       if (!fs.existsSync(segmentPath)) throw new Error("Topography segment buffer is missing: " + segmentInfo.path);
       if (sha256File(segmentPath) !== segmentInfo.sha256) throw new Error("Topography segment buffer SHA-256 mismatch.");
@@ -333,6 +338,7 @@ function main() {
       geometry.setAttribute("position", new THREE.BufferAttribute(segments, 3));
       const colorInfo = geometryReport.buffers.colors;
       if (colorInfo) {
+        if (path.isAbsolute(colorInfo.path)) throw new Error("Topography color path is not portable: " + colorInfo.path);
         const colorPath = path.resolve(colorInfo.path);
         if (!fs.existsSync(colorPath)) throw new Error("Topography color buffer is missing: " + colorInfo.path);
         if (sha256File(colorPath) !== colorInfo.sha256) throw new Error("Topography color buffer SHA-256 mismatch.");
@@ -370,8 +376,6 @@ function main() {
       lineResult.color_sha256 = colorInfo ? colorInfo.sha256 : null;
       lineResult.origin_relative_to_pilot_scene_origin = originRelative;
       lineResult.pilot_local_bounds = { min: transformedBounds.min.toArray(), max: transformedBounds.max.toArray() };
-      lineGeometry.dispose();
-      lineMaterial.dispose();
     } catch (error) {
       lineResult.status = "FAILED";
       lineResult.error = String(error && error.stack || error);
