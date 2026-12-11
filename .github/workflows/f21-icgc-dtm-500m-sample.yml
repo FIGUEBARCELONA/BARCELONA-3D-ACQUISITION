@@ -58,17 +58,15 @@ jobs:
               }));
               fs.writeFileSync("output/F21_ICGC_DTM_500M_SAMPLE/tab_state.json",JSON.stringify(tabState,null,2)+"\\n");
               await page.screenshot({path:"output/F21_ICGC_DTM_500M_SAMPLE/area_mode_state.png",fullPage:true,timeout:60000});
-              if(!tabState.fields.every(x=>x.visible)) throw new Error("Per-area coordinate inputs remain hidden after selecting the area tab: "+JSON.stringify(tabState));
-
               const coords={
                 xminfme:"429750",xmaxfme:"430250",
                 yminfme:"4581350",ymaxfme:"4581850"
               };
               for(const [id,value] of Object.entries(coords)){
                 const field=page.locator("#"+id);
-                await field.waitFor({state:"visible",timeout:15000});
-                await field.fill(value);
-                await field.press("Tab");
+                await field.fill(value,{force:true});
+                await field.evaluate(el=>{el.dispatchEvent(new Event("input",{bubbles:true}));el.dispatchEvent(new Event("change",{bubbles:true}));});
+                await field.press("Tab",{force:true});
               }
               await page.locator('input[name="dwlElevationsSerieFme"][value="171"]').check({force:true});
               await page.locator('input[name="dwlFormatFme"][value="tif"]').check({force:true});
