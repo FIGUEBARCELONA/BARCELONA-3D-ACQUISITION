@@ -1,0 +1,110 @@
+name: F21 Full-scene Chromium visual acceptance recheck
+on:
+  push:
+    branches:
+      - work/f21-full-scene-integration-20261211
+    paths:
+      - ".github/workflows/f21-full-scene-chromium-reverify.yml"
+      - "qa/f21/verify_full_scene_runtime.cjs"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout corrected Chromium acceptance harness
+        uses: actions/checkout@v4
+        with:
+          ref: work/f21-full-scene-integration-20261211
+
+      - name: Download the completed class-2 and class-8 full-scene runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: F21-ThreeJS-FULL-SCENE-RUNTIME-20261211
+          run-id: 48835970483
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: /tmp/f21-runtime
+
+      - name: Verify runtime artifact integrity
+        run: |
+          set -euo pipefail
+          test -s /tmp/f21-runtime/index.html
+          test -s /tmp/f21-runtime/data/F21_LIDAR_FULL_SCENE/F21_LIDAR_FULL_SCENE_MANIFEST.json
+          test -s /tmp/f21-runtime/imagery/orthophoto_full_scene_50cm_runtime.jpg
+          node - <<'NODE'
+          const fs=require("node:fs");
+          const path=require("node:path");
+          const root="/tmp/f21-runtime/data/F21_LIDAR_FULL_SCENE";
+          const m=JSON.parse(fs.readFileSync(path.join(root,"F21_LIDAR_FULL_SCENE_MANIFEST.json"),"utf8"));
+          if(m.terrain.mesh_tiles.length!==12) throw new Error("Missing one or more LiDAR terrain mesh partitions.");
+          for(const tile of m.terrain.mesh_tiles){
+            if(fs.statSync(path.join(root,tile.positions_file)).size!==tile.vertex_count*12) throw new Error("Position binary size mismatch: "+tile.id);
+            if(fs.statSync(path.join(root,tile.indices_file)).size!==tile.triangle_count*12) throw new Error("Index binary size mismatch: "+tile.id);
+          }
+          console.log("F21_RUNTIME_ARTIFACT_OK",JSON.stringify({
+            mesh_tiles:m.terrain.mesh_tiles.length,
+            vertices:m.terrain.mesh_vertex_count_with_partition_duplicates,
+            triangles:m.terrain.triangle_count,
+            source_classes:m.terrain.source_classes,
+            class_2:m.source_coverage.total_class_2_ground_points,
+            class_8:m.source_coverage.total_class_8_model_key_points
+          }));
+          NODE
+
+      - name: Install Node.js 22 and Playwright Chromium
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Playwright and Chromium
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/f21-visual
+          npm install --prefix /tmp/f21-visual --no-audit --no-fund playwright pngjs
+          node /tmp/f21-visual/node_modules/playwright/cli.js install --with-deps chromium
+
+      - name: Serve the exact completed runtime artifact
+        run: |
+          set -euo pipefail
+          python3 -m http.server 8765 --directory /tmp/f21-runtime >/tmp/f21-full-scene-http.log 2>&1 &
+          echo $! >/tmp/f21-full-scene-http.pid
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8765/ >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/f21-full-scene-http.log
+          exit 1
+
+      - name: Re-run full Chromium visual, UV, texture, and ten-layer checks
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          NODE_PATH=/tmp/f21-visual/node_modules node qa/f21/verify_full_scene_runtime.cjs
+
+      - name: Preserve runtime manifests with the visual evidence
+        if: always()
+        run: |
+          mkdir -p /tmp/f21-visual-evidence
+          cp /tmp/f21-runtime/data/F21_LIDAR_FULL_SCENE/F21_LIDAR_FULL_SCENE_MANIFEST.json /tmp/f21-visual-evidence/ 2>/dev/null || true
+          cp /tmp/f21-runtime/reports/F21_THREEJS_GEOMETRY/F21_THREEJS_GEOMETRY_REPORT.json /tmp/f21-visual-evidence/ 2>/dev/null || true
+          cp /tmp/f21-runtime/imagery/F21_ORTHOPHOTO_FULL_SCENE_MANIFEST.json /tmp/f21-visual-evidence/ 2>/dev/null || true
+
+      - name: Upload corrected Chromium visual evidence and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ThreeJS-CHROMIUM-ACCEPTANCE-RECHECK-20261211
+          path: |
+            /tmp/F21_FULL_SCENE_VISUAL_VERIFICATION.png
+            /tmp/F21_FULL_SCENE_TERRAIN_HIDDEN.png
+            /tmp/F21_FULL_SCENE_TERRAIN_ONLY.png
+            /tmp/F21_FULL_SCENE_ALL_TEN_TOPOGRAPHY_LAYERS.png
+            /tmp/F21_FULL_SCENE_PLANIMETRIC_2D_ONLY.png
+            /tmp/F21_FULL_SCENE_LIDAR_POINTS.png
+            /tmp/F21_FULL_SCENE_VISUAL_VERIFICATION.json
+            /tmp/f21-full-scene-http.log
+            /tmp/f21-visual-evidence/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
