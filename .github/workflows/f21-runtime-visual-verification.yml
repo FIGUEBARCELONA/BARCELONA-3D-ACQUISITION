@@ -59,6 +59,11 @@ jobs:
           repository: ${{ github.repository }}
           path: source/ortho
 
+      - name: Set up Python for raster preview processing
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Validate source manifests and prepare browser-ready terrain and orthophoto
         run: |
           set -euo pipefail
