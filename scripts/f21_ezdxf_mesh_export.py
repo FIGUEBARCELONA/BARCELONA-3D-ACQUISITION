@@ -389,7 +389,7 @@ def main():
             precision_position_file = out_dir / "precision_positions.f32"
             precision_normal_file = out_dir / "precision_normals.f32"
             precision_items_path = out_dir / "precision_items.json"
-            precision_items_path.write_text(json.dumps(precision_items, ensure_ascii=False, indent=2) + "\\n", encoding="utf-8")
+            precision_items_path.write_text(json.dumps(precision_items, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             buffers = {
                 "positions": write_array(position_file, positions),
                 "normals": write_array(normal_file, normals),
