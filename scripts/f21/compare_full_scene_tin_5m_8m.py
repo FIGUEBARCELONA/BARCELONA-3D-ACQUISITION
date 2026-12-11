@@ -181,7 +181,7 @@ for edge in (5,8):
     if run.returncode: raise SystemExit(f"{tag} build failed: {run.stderr[-6000:]}")
     m=json.loads((out/"F21_LIDAR_FULL_SCENE_MANIFEST.json").read_text())
     rss=re.search(r"Maximum resident set size \(kbytes\): (\d+)",run.stderr)
-    variants[tag]={"manifest":m,"out":out,"build_seconds":elapsed,"peak_rss_kib":int(rss.group(1)) if rss else None,"source_coverage":m["source_coverage"]}
+    variants[tag]={"manifest":m,"out":out,"build_seconds":elapsed,"peak_rss_kib":int(rss.group(1)) if rss else None,"source_coverage":m["source_coverage"],"triangulation_mode":m["terrain"].get("triangulation_mode")}
     print(json.dumps({"variant":tag,"build_seconds":round(elapsed,1),"peak_rss_kib":variants[tag]["peak_rss_kib"],"vertices":m["terrain"]["mesh_vertex_count_with_partition_duplicates"],"triangles":m["terrain"]["triangle_count"]}),flush=True)
 
 # Four official district-1 barrio polygons, transformed to EPSG:25831 where needed.
