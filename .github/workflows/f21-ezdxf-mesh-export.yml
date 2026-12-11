@@ -4,10 +4,9 @@ on:
     branches:
       - work/f21-pilot-source-recovery-20261211
     paths:
-      - ".github/workflows/f21-ezdxf-mesh-export.yml"
       - "scripts/f21_ezdxf_mesh_export.py"
       - "scripts/f21_threejs_mesh_buffer_validate.cjs"
-      - "runtime/f21-pilot/**"
+  workflow_dispatch:
 permissions:
   contents: read
   actions: read
