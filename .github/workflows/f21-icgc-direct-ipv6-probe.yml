@@ -1,0 +1,51 @@
+name: F21 ICGC direct COG network route probe
+on:
+  push:
+    branches:
+      - work/f21-pilot-source-recovery-20261211
+    paths:
+      - ".github/workflows/f21-icgc-direct-ipv6-probe.yml"
+permissions:
+  contents: read
+jobs:
+  direct-routes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Test direct IPv4, IPv6 and HTTP access without full-file transfer
+        run: |
+          set +e
+          mkdir -p /tmp/f21-icgc-direct
+          host="datacloud.icgc.cat"
+          url="https://datacloud.icgc.cat/datacloud/model-elevacions-terreny/tif_unzip/model-elevacions-terreny-lidar-amb-25cm-2022-2022.tif"
+          echo "DNS_IPV4"
+          getent ahostsv4 "$host" || true
+          echo "DNS_IPV6"
+          getent ahostsv6 "$host" || true
+          echo "DIRECT_IPV4_RANGE"
+          curl -4 -L --range 0-65535 --max-filesize 1048576 --connect-timeout 15 --max-time 30 \
+            -D /tmp/f21-icgc-direct/ipv4.headers -o /tmp/f21-icgc-direct/ipv4.bin \
+            -w "IPV4 HTTP=%{http_code} TYPE=%{content_type} BYTES=%{size_download} TOTAL=%{time_total}\\n" "$url"
+          echo "IPV4_EXIT=$?"
+          echo "DIRECT_IPV6_RANGE"
+          curl -6 -L --range 0-65535 --max-filesize 1048576 --connect-timeout 15 --max-time 30 \
+            -D /tmp/f21-icgc-direct/ipv6.headers -o /tmp/f21-icgc-direct/ipv6.bin \
+            -w "IPV6 HTTP=%{http_code} TYPE=%{content_type} BYTES=%{size_download} TOTAL=%{time_total}\\n" "$url"
+          echo "IPV6_EXIT=$?"
+          echo "DIRECT_HTTP_HEAD"
+          curl -4 -I -L --connect-timeout 15 --max-time 30 \
+            -D /tmp/f21-icgc-direct/http.headers -o /dev/null \
+            -w "HTTP HTTP=%{http_code} TOTAL=%{time_total}\\n" \
+            "http://datacloud.icgc.cat/datacloud/model-elevacions-terreny/tif_unzip/"
+          echo "HTTP_EXIT=$?"
+          for p in /tmp/f21-icgc-direct/*; do [ -f "$p" ] && { echo "FILE=$p"; wc -c "$p"; sed -n '1,12p' "$p" 2>/dev/null; }; done
+
+      - name: Preserve direct-route evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: F21-ICGC-DIRECT-COG-ROUTE-PROBE
+          path: /tmp/f21-icgc-direct/
+          if-no-files-found: warn
+          retention-days: 30
+          compression-level: 0
